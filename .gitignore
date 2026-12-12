@@ -1,0 +1,4 @@
+tautan
+/dist/
+*.test
+coverage.out
