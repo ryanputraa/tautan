@@ -1,0 +1,17 @@
+{
+  "ignore": [
+    "^https://twitter\\.com/",
+    "^https://www\\.linkedin\\.com/"
+  ],
+  "exclude": ["CHANGELOG.md", "docs/archive/**"],
+  "timeout": "10s",
+  "perHost": 2,
+  "retries": 2,
+  "headers": {
+    "api.github.com": { "Authorization": "Bearer ${GITHUB_TOKEN}" }
+  },
+  "accept": [429],
+  "warnRedirects": true,
+  "cache": ".cache/tautan.json",
+  "cacheTTL": "24h"
+}

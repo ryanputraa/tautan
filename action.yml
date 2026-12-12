@@ -1,0 +1,35 @@
+name: tautan link check
+description: Find broken links in Markdown files, headings and web pages.
+author: Ryan Budianto
+branding:
+  icon: link
+  color: blue
+
+inputs:
+  args:
+    description: Flags and paths passed to tautan, e.g. "-offline docs/".
+    required: false
+    default: "."
+  version:
+    description: Version of tautan to install, e.g. v1.0.0.
+    required: false
+    default: latest
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version: stable
+        cache: false
+    - name: Install tautan
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: go install "github.com/ryanputraa/tautan/cmd/tautan@${VERSION}"
+    - name: Check links
+      shell: bash
+      env:
+        ARGS: ${{ inputs.args }}
+      # ARGS is split on spaces on purpose, so several flags can be passed in one input.
+      run: tautan $ARGS
