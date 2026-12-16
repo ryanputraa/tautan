@@ -1,0 +1,58 @@
+name: release
+
+# Pushing a tag like v0.1.0 builds tautan for every supported platform and publishes the
+# binaries, with their checksums, as a GitHub release. The action (action.yml) downloads them
+# when it is used at that tag.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test -race ./...
+
+      - name: Build
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            if [ "$os" = windows ]; then ext=".exe"; fi
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
+              -ldflags "-s -w -X main.version=${VERSION}" \
+              -o "dist/tautan_${os}_${arch}${ext}" ./cmd/tautan
+          done
+          (cd dist && sha256sum tautan_* > checksums.txt)
+          cat dist/checksums.txt
+
+      - name: Check the build reports its version
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: test "$(dist/tautan_linux_amd64 -version)" = "tautan ${VERSION}"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          # The release notes are this version's section of CHANGELOG.md.
+          awk -v v="${VERSION#v}" '
+            /^## / { if (found) exit; if (index($0, "[" v "]") || index($0, " " v)) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then echo "Release ${VERSION}." > notes.md; fi
+          prerelease=""
+          case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$VERSION" dist/* --title "$VERSION" --notes-file notes.md --verify-tag $prerelease

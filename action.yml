@@ -7,26 +7,61 @@ branding:
 
 inputs:
   args:
-    description: Flags and paths passed to tautan, e.g. "-offline docs/".
+    description: >-
+      Flags and paths passed to tautan, split on spaces, like "-offline docs".
     required: false
     default: "."
   version:
-    description: Version of tautan to install, e.g. v1.0.0.
+    description: >-
+      Version of tautan to run, like v0.1.0, or "latest". By default it is the version the
+      action is used at: ryanputraa/tautan@v0.1.0 runs tautan v0.1.0.
     required: false
-    default: latest
+    default: ""
 
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@v5
-      with:
-        go-version: stable
-        cache: false
-    - name: Install tautan
+    # A tagged release has a ready-made binary for each runner. Any other ref, such as a
+    # branch or a commit, is built from the action's own files with Go.
+    - name: Download tautan
+      id: install
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
-      run: go install "github.com/ryanputraa/tautan/cmd/tautan@${VERSION}"
+        ACTION_REF: ${{ github.action_ref }}
+        ACTION_REPO: ${{ github.action_repository }}
+      run: '"$GITHUB_ACTION_PATH/scripts/install-action.sh"'
+
+    - name: Set up Go
+      if: steps.install.outputs.need-go == 'true'
+      uses: actions/setup-go@v5
+      with:
+        go-version: stable
+        cache: false
+
+    - name: Build tautan from the action's source
+      if: steps.install.outputs.source == 'action'
+      shell: bash
+      env:
+        GOTOOLCHAIN: auto
+        VERSION: ${{ steps.install.outputs.version }}
+      run: |
+        bin="$RUNNER_TEMP/tautan-source"
+        cd "$GITHUB_ACTION_PATH"
+        go build -trimpath -ldflags "-s -w -X main.version=${VERSION:-dev}" -o "$bin/" ./cmd/tautan
+        echo "$bin" >>"$GITHUB_PATH"
+
+    - name: Install tautan with go install
+      if: steps.install.outputs.source == 'module'
+      shell: bash
+      env:
+        GOTOOLCHAIN: auto
+        VERSION: ${{ steps.install.outputs.version }}
+      run: |
+        bin="$RUNNER_TEMP/tautan-module"
+        GOBIN="$bin" go install "github.com/ryanputraa/tautan/cmd/tautan@${VERSION}"
+        echo "$bin" >>"$GITHUB_PATH"
+
     - name: Check links
       shell: bash
       env:
