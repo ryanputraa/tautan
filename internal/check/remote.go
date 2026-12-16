@@ -124,7 +124,7 @@ func (r *Remote) checkURL(ctx context.Context, host *hostState, u *url.URL, frag
 			}
 		}
 		waited = false
-		resp, redirects, err := r.do(ctx, method, u)
+		resp, redirects, err := r.fetch(ctx, &method, u)
 		if err != nil {
 			last = Result{Status: Broken, Reason: describeError(err)}
 			if ctx.Err() != nil || !temporary(err) {
@@ -137,25 +137,6 @@ func (r *Remote) checkURL(ctx context.Context, host *hostState, u *url.URL, frag
 		}
 
 		code := resp.StatusCode
-		// Many servers answer HEAD wrongly (405, 404, 403, 400...). Ask again with GET before
-		// believing anything but success or a request to slow down.
-		if method == http.MethodHead && !success(code) && code != http.StatusTooManyRequests &&
-			code != http.StatusServiceUnavailable {
-			drain(resp)
-			method = http.MethodGet
-			if resp, redirects, err = r.do(ctx, method, u); err != nil {
-				last = Result{Status: Broken, Reason: describeError(err)}
-				if ctx.Err() != nil || !temporary(err) {
-					return last
-				}
-				if attempt == r.Retries || r.wait(ctx, backoff(attempt)) != nil {
-					return last
-				}
-				continue
-			}
-			code = resp.StatusCode
-		}
-
 		if code == http.StatusTooManyRequests || code == http.StatusServiceUnavailable {
 			wait, ok := retryAfter(resp.Header.Get("Retry-After"), time.Now())
 			drain(resp)
@@ -184,6 +165,23 @@ func (r *Remote) checkURL(ctx context.Context, host *hostState, u *url.URL, frag
 		return r.verdict(resp, u, fragment, redirects)
 	}
 	return last
+}
+
+// fetch sends one request. Many servers answer HEAD wrongly (405, 404, 403, 400...), so any
+// answer but success or a request to slow down is asked again with GET, and method becomes GET
+// for later tries.
+func (r *Remote) fetch(ctx context.Context, method *string, u *url.URL) (*http.Response, []int, error) {
+	resp, redirects, err := r.do(ctx, *method, u)
+	if err != nil || *method != http.MethodHead {
+		return resp, redirects, err
+	}
+	if code := resp.StatusCode; success(code) || code == http.StatusTooManyRequests ||
+		code == http.StatusServiceUnavailable {
+		return resp, redirects, nil
+	}
+	drain(resp)
+	*method = http.MethodGet
+	return r.do(ctx, *method, u)
 }
 
 func (r *Remote) verdict(resp *http.Response, u *url.URL, fragment string, redirects []int) Result {

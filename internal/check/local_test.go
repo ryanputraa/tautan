@@ -39,7 +39,7 @@ func TestLocal(t *testing.T) {
 		{readme, "docs/guide.md#Quick-Start", OK, "", ""},
 		{readme, "docs/guide.md#legacy-anchor", OK, "", ""},
 		{readme, "docs/guide.md#missing", Broken, "no heading or anchor #missing in docs/guide.md", ""},
-		{readme, "docs/guide.md#quick-strat", Broken, "no heading or anchor #quick-strat in docs/guide.md", "docs/guide.md#quick-start"},
+		{readme, "docs/guide.md#quick-stat", Broken, "no heading or anchor #quick-stat in docs/guide.md", "docs/guide.md#quick-start"},
 		{readme, "#install", OK, "", ""},
 		{readme, "#user-content-install", OK, "", ""},
 		{readme, "#%C3%BCber-uns", OK, "", ""},

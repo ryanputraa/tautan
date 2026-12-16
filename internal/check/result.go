@@ -5,6 +5,7 @@ package check
 // Status is the verdict on one destination.
 type Status string
 
+// The verdicts a check can reach.
 const (
 	OK      Status = "ok"
 	Broken  Status = "broken"  // fails the run

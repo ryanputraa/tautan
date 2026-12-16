@@ -46,6 +46,7 @@ type Config struct {
 // Duration reads "10s" or "2h" from JSON.
 type Duration time.Duration
 
+// UnmarshalJSON reads a duration written as a string, such as "10s".
 func (d *Duration) UnmarshalJSON(b []byte) error {
 	var s string
 	if err := json.Unmarshal(b, &s); err != nil {
@@ -59,6 +60,7 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// MarshalJSON writes the duration as a string, such as "10s".
 func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
 
 // Load reads the file at path. A misspelled setting is an error, so it does not pass silently.
