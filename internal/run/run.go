@@ -3,6 +3,7 @@ package run
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -48,10 +49,11 @@ type Options struct {
 	Transport   http.RoundTripper // tests only
 }
 
-// skipDirs are never scanned: dependencies and version control.
+// skipDirs are never scanned: version control, dependencies and tool caches.
 var skipDirs = map[string]bool{
-	".git": true, ".hg": true, ".svn": true, "node_modules": true, "vendor": true,
-	".venv": true, "venv": true, "__pycache__": true,
+	".git": true, ".hg": true, ".svn": true, "node_modules": true, "bower_components": true,
+	"vendor": true, ".venv": true, "venv": true, "__pycache__": true, ".tox": true, ".nox": true,
+	".terraform": true,
 }
 
 var markdownExt = map[string]bool{".md": true, ".markdown": true, ".mdx": true}
@@ -195,6 +197,9 @@ func Run(ctx context.Context, o Options) (int, error) {
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return ExitUsage, errors.New("interrupted before every link was checked")
+	}
 	if summary.Broken > 0 || (o.Strict && summary.Warnings > 0) {
 		return ExitBroken, nil
 	}
@@ -285,13 +290,18 @@ func classify(l markdown.Link, ignores []*regexp.Regexp) (string, targetKind) {
 }
 
 // reservedHost is true for addresses that only work on the writer's machine or are reserved
-// for documentation, such as localhost and anything under .test or .example.
+// for documentation (RFC 2606 and RFC 6761), such as localhost, example.com and anything under
+// .test or .example.
 func reservedHost(h string) bool {
 	h = strings.ToLower(strings.TrimSuffix(h, "."))
-	if h == "localhost" || h == "0.0.0.0" {
+	switch h {
+	case "localhost", "0.0.0.0", "example.com", "example.net", "example.org":
 		return true
 	}
-	for _, suffix := range []string{".localhost", ".local", ".test", ".example", ".invalid", ".internal"} {
+	for _, suffix := range []string{
+		".localhost", ".local", ".test", ".example", ".invalid", ".internal",
+		".example.com", ".example.net", ".example.org",
+	} {
 		if strings.HasSuffix(h, suffix) {
 			return true
 		}
@@ -352,12 +362,7 @@ func collect(paths []string, root string, excludes []config.Glob) ([]string, err
 	return files, nil
 }
 
-func display(root, path string) string {
-	if rel, err := filepath.Rel(root, path); err == nil && !strings.HasPrefix(rel, "..") {
-		return filepath.ToSlash(rel)
-	}
-	return filepath.ToSlash(path)
-}
+func display(root, path string) string { return check.DisplayPath(root, path) }
 
 func compileGlobs(patterns []string) ([]config.Glob, error) {
 	out := make([]config.Glob, 0, len(patterns))

@@ -197,18 +197,21 @@ func TestRunMissingPath(t *testing.T) {
 
 func TestClassify(t *testing.T) {
 	cases := map[string]targetKind{
-		"docs/a.md":                  targetLocal,
-		"#top":                       targetLocal,
-		"https://go.dev/doc":         targetWeb,
-		"//cdn.site.dev/x.js":        targetWeb,
-		"mailto:me@site.dev":         targetSkip,
-		"tel:+62123":                 targetSkip,
-		"http://127.0.0.1:8080":      targetSkip,
-		"http://192.168.1.10/admin":  targetSkip,
-		"https://api.local/x":        targetSkip,
-		"https://www.example/x":      targetSkip,
-		"{{ site.baseurl }}/x":       targetSkip,
-		"https://github.com/a/b#L10": targetWeb,
+		"docs/a.md":                        targetLocal,
+		"#top":                             targetLocal,
+		"https://go.dev/doc":               targetWeb,
+		"//cdn.site.dev/x.js":              targetWeb,
+		"mailto:me@site.dev":               targetSkip,
+		"tel:+62123":                       targetSkip,
+		"http://127.0.0.1:8080":            targetSkip,
+		"http://192.168.1.10/admin":        targetSkip,
+		"https://api.local/x":              targetSkip,
+		"https://www.example/x":            targetSkip,
+		"{{ site.baseurl }}/x":             targetSkip,
+		"https://github.com/a/b#L10":       targetWeb,
+		"https://example.com/your-webhook": targetSkip,
+		"https://api.example.org/v1":       targetSkip,
+		"https://example.community/":       targetWeb,
 	}
 	for dest, want := range cases {
 		if _, got := classify(markdown.Link{Dest: dest, Kind: markdown.Inline}, nil); got != want {
@@ -217,5 +220,52 @@ func TestClassify(t *testing.T) {
 	}
 	if target, _ := classify(markdown.Link{Dest: "//cdn.site.dev/x.js"}, nil); target != "https://cdn.site.dev/x.js" {
 		t.Errorf("protocol-relative: %s", target)
+	}
+}
+
+func TestRunSuggestsFixes(t *testing.T) {
+	root := fixture(t)
+	write(t, root, "README.md", "# Demo\n## Usage\n[a](docs/Guide.md) [b](#usag) [c](docs/gide.md#setup)\n")
+	o, out := options(t, root)
+	o.Offline = true
+	if code, _ := Run(context.Background(), o); code != ExitBroken {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range []string{
+		"docs/Guide.md  wrong letter case (did you mean docs/guide.md?)",
+		"#usag  no heading or anchor #usag in README.md (did you mean #usage?)",
+		"docs/gide.md#setup  file not found: docs/gide.md (did you mean docs/guide.md#setup?)",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestRunInterrupted(t *testing.T) {
+	root := fixture(t)
+	o, _ := options(t, root)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if code, err := Run(ctx, o); code != ExitUsage || err == nil {
+		t.Fatalf("got %d %v", code, err)
+	}
+}
+
+func TestRunRelativeRoot(t *testing.T) {
+	root := fixture(t)
+	t.Chdir(root)
+	var out bytes.Buffer
+	o := Options{
+		Paths:   []string{filepath.Join(root, "docs"), "README.md"},
+		Config:  config.Config{Exclude: []string{"docs/api.md"}},
+		Offline: true,
+		Stdout:  &out,
+	}
+	if _, err := Run(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "in 2 files") || strings.Contains(out.String(), root) {
+		t.Fatalf("paths are not shown relative to the root, or the exclude was missed:\n%s", out.String())
 	}
 }
