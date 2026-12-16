@@ -1,8 +1,11 @@
 package markdown
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func dests(doc *Document) []string {
@@ -343,6 +346,82 @@ func TestRepeatedHeadingsAreNumberedLikeGitHub(t *testing.T) {
 	for _, a := range []string{"foo", "foo-1", "foo-1-1", "foo-2"} {
 		if !doc.Anchors[a] {
 			t.Errorf("missing anchor %q in %v", a, doc.Anchors)
+		}
+	}
+}
+
+func BenchmarkParse(b *testing.B) {
+	var src strings.Builder
+	for i := range 2000 {
+		fmt.Fprintf(&src, "## Section %d\n\nSee [the guide](docs/guide.md#part-%d), ![logo](img/%d.png) and "+
+			"https://example.org/page/%d. Use `code [x](y)` or [a ref][r%d].\n\n```\nhttps://code.example\n```\n\n"+
+			"[r%d]: https://example.org/ref/%d\n\n", i, i, i, i, i, i, i)
+	}
+	data := []byte(src.String())
+	b.SetBytes(int64(len(data)))
+	b.ResetTimer()
+	for range b.N {
+		Parse(data)
+	}
+}
+
+func TestEmptyQuoteLines(t *testing.T) {
+	doc := Parse([]byte("> Quote\n>\n> [x](a.md)\n>\n"))
+	if got := dests(doc); !reflect.DeepEqual(got, []string{"inline a.md"}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// FuzzParse checks that no input makes Parse panic and that every position it reports is in
+// the document.
+func FuzzParse(f *testing.F) {
+	for _, seed := range []string{
+		"# T\n[a](b.md) ![i](c.png) <https://x.org> [r][d]\n\n[d]: e.md \"t\"\n",
+		"> ## Q\n>\n> ```\n> [x](y)\n",
+		"- a\n\n      code\n\n  ```\n  [z](z)\n",
+		"<h1 id=x>H</h1><a href='#x' name=y>",
+		"`a\n\nb` <!-- c\n\n--> [d](<e f> (g))",
+		"Setext\n===\n\n---\nfront: matter\n---\n",
+		"\ufeff[^1]: https://x.org/a_(b). __init__ \\_x\\_ &amp;",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, src string) {
+		doc := Parse([]byte(src))
+		lines := strings.Count(strings.ReplaceAll(src, "\r\n", "\n"), "\n") + 1
+		for _, l := range doc.Links {
+			if l.Line < 1 || l.Line > lines || l.Col < 1 {
+				t.Fatalf("link %+v outside the %d-line document", l, lines)
+			}
+		}
+	})
+}
+
+// TestPathologicalInputsAreFast guards against quadratic scans: each of these took from one
+// second to a minute and a half before brackets were paired in one pass, positions were
+// counted incrementally, and searches for closing tags were bounded.
+func TestPathologicalInputsAreFast(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow under -short")
+	}
+	cases := map[string]string{
+		"unclosed brackets":         strings.Repeat("[a ", 30000),
+		"closers before openers":    strings.Repeat("]", 50000) + strings.Repeat("[", 50000),
+		"brackets in a heading":     "# " + strings.Repeat("[a ", 30000),
+		"many links on one line":    strings.Repeat("[a](b) ", 30000),
+		"many definitions":          strings.Repeat("[a]: b\n", 30000) + strings.Repeat("[a] ", 30000),
+		"unclosed heading elements": strings.Repeat("<h1>", 30000),
+		"unclosed angle brackets":   strings.Repeat("<a", 30000),
+		"angle brackets in heading": "# " + strings.Repeat("<a", 30000),
+		"entities in a heading":     "# " + strings.Repeat("&amp", 30000),
+		"backtick runs":             strings.Repeat("`` x ` y ", 15000),
+		"underscores in a heading":  "# " + strings.Repeat("_a_ ", 30000),
+	}
+	for name, src := range cases {
+		start := time.Now()
+		Parse([]byte(src))
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("%s: %d bytes took %v", name, len(src), d)
 		}
 	}
 }

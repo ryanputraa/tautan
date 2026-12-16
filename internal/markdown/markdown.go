@@ -75,6 +75,8 @@ type parser struct {
 	text     string // the source with code and comments blanked out
 	lines    []int
 	refs     map[string]string // normalized label to destination
+	brackets brackets
+	cursor   struct{ line, at, col int } // the last position reported
 	links    []Link
 	consumed []span // byte ranges already read as a link or tag, so the bare-URL pass skips them
 }
@@ -90,7 +92,15 @@ func (p *parser) add(dest string, kind Kind, at int) {
 // text, since masking turns each byte of a multi-byte character into its own space.
 func (p *parser) position(at int) (int, int) {
 	line := sort.Search(len(p.lines), func(i int) bool { return p.lines[i] > at }) - 1
-	return line + 1, utf8.RuneCountInString(p.orig[p.lines[line]:at]) + 1
+	// Each pass reports links in order, so count on from the last position on the same line
+	// instead of from the start of the line, which is slow on a long line full of links.
+	c := &p.cursor
+	if c.line != line || c.at > at || c.col == 0 {
+		c.line, c.at, c.col = line, p.lines[line], 1
+	}
+	c.col += utf8.RuneCountInString(p.orig[c.at:at])
+	c.at = at
+	return line + 1, c.col
 }
 
 func (p *parser) consume(from, to int) { p.consumed = append(p.consumed, span{from, to}) }
@@ -100,10 +110,32 @@ func (p *parser) consume(from, to int) { p.consumed = append(p.consumed, span{fr
 
 // definitionLine matches "[label]: dest", also inside block quotes and indented under a list
 // item. Indented code is already blanked out, so indentation alone can't make a false match.
-var definitionLine = regexp.MustCompile(`(?m)^[ \t]*(?:>[ \t]?)*[ \t]*\[((?:[^\]\\\n]|\\.)+)\]:[ \t]*\n?(?:[ \t]*>)*[ \t]*(<[^>\n]*>|\S+)`)
+var definitionLine = regexp.MustCompile(`^[ \t]*(?:>[ \t]?)*[ \t]*\[((?:[^\]\\\n]|\\.)+)\]:[ \t]*\n?(?:[ \t]*>)*[ \t]*(<[^>\n]*>|\S+)`)
 
 func (p *parser) definitions() {
-	for _, m := range definitionLine.FindAllStringSubmatchIndex(p.text, -1) {
+	for _, start := range p.lines {
+		// Only lines that start with "[", after indentation and quote markers, can hold one.
+		rest := strings.TrimLeft(p.text[start:], " \t>")
+		if !strings.HasPrefix(rest, "[") {
+			continue
+		}
+		// A definition takes this line and, when the destination is on its own line, the next.
+		end := len(p.text)
+		if nl := strings.IndexByte(p.text[start:], '\n'); nl >= 0 {
+			end = start + nl + 1
+			if nl2 := strings.IndexByte(p.text[end:], '\n'); nl2 >= 0 {
+				end += nl2
+			} else {
+				end = len(p.text)
+			}
+		}
+		m := definitionLine.FindStringSubmatchIndex(p.text[start:end])
+		if m == nil {
+			continue
+		}
+		for i := range m {
+			m[i] += start
+		}
 		label := p.text[m[2]:m[3]]
 		if strings.HasPrefix(label, "^") { // footnote
 			continue
@@ -137,13 +169,16 @@ func normalizeLabel(s string) string {
 
 func (p *parser) inline() {
 	t := p.text
+	p.brackets = pairBrackets(t)
 	// skip maps the start of a link's "(dest)" or "[label]" part to its end, so the loop reads
 	// link text, where images can nest, but never a destination or title.
 	skip := map[int]int{}
 	for i := 0; i < len(t); i++ {
-		if end, ok := skip[i]; ok {
-			i = end - 1
-			continue
+		if t[i] == '(' || t[i] == '[' {
+			if end, ok := skip[i]; ok {
+				i = end - 1
+				continue
+			}
 		}
 		switch t[i] {
 		case '\\':
@@ -170,7 +205,7 @@ func (p *parser) bracket(t string, i int, skip map[int]int) {
 	if image {
 		start = i - 1
 	}
-	closeAt := matchBracket(t, i)
+	closeAt := p.brackets.match(i)
 	if closeAt < 0 {
 		return
 	}
@@ -194,7 +229,7 @@ func (p *parser) bracket(t string, i int, skip map[int]int) {
 		}
 	}
 	if after < len(t) && t[after] == '[' {
-		if end := matchBracket(t, after); end >= 0 {
+		if end := p.brackets.match(after); end >= 0 {
 			ref := t[after+1 : end]
 			if strings.TrimSpace(ref) == "" {
 				ref = label
@@ -227,26 +262,39 @@ func (p *parser) reference(label string, at int, t string) {
 	p.add(label, Undefined, at)
 }
 
-// matchBracket returns the index of the ']' that closes the '[' at open, or -1. It allows nested
-// brackets and escapes but stops at a blank line, where a paragraph ends.
-func matchBracket(t string, open int) int {
-	depth := 0
-	for i := open; i < len(t); i++ {
+// brackets pairs each '[' with the ']' that closes it, by their offsets. Nesting and backslash
+// escapes are respected, and a blank line, where a paragraph ends, leaves open brackets
+// unpaired. Pairing them all in one pass keeps text full of stray brackets from taking
+// quadratic time.
+type brackets map[int]int
+
+func pairBrackets(t string) brackets {
+	pairs := brackets{}
+	var open []int
+	for i := 0; i < len(t); i++ {
 		switch t[i] {
 		case '\\':
 			i++
 		case '[':
-			depth++
+			open = append(open, i)
 		case ']':
-			depth--
-			if depth == 0 {
-				return i
+			if n := len(open); n > 0 {
+				pairs[open[n-1]] = i
+				open = open[:n-1]
 			}
 		case '\n':
-			if i+1 < len(t) && strings.TrimSpace(lineAt(t, i+1)) == "" {
-				return -1
+			if len(open) > 0 && i+1 < len(t) && strings.TrimSpace(lineAt(t, i+1)) == "" {
+				open = open[:0]
 			}
 		}
+	}
+	return pairs
+}
+
+// match returns the offset of the ']' that closes the '[' at open, or -1.
+func (b brackets) match(open int) int {
+	if c, ok := b[open]; ok {
+		return c
 	}
 	return -1
 }
@@ -336,7 +384,12 @@ func skipSpace(t string, i int) int {
 var autolinkRe = regexp.MustCompile(`^<([a-zA-Z][a-zA-Z0-9+.\-]{1,31}:[^\s<>]*|[a-zA-Z0-9.!#$%&'*+/=?^_{|}~\-]+@[a-zA-Z0-9](?:[a-zA-Z0-9\-.]*[a-zA-Z0-9])?)>`)
 
 func autolink(t string, at int) (end int, dest string, ok bool) {
-	m := autolinkRe.FindStringSubmatchIndex(t[at:])
+	// An autolink holds no spaces, '<' or '>', so it ends at the first of them.
+	stop := len(t)
+	if i := strings.IndexAny(t[at+1:], " \t\n<>"); i >= 0 {
+		stop = at + 1 + i + 1
+	}
+	m := autolinkRe.FindStringSubmatchIndex(t[at:stop])
 	if m == nil {
 		return 0, "", false
 	}
@@ -474,11 +527,14 @@ func isASCIIPunct(c byte) bool {
 }
 
 func lineStarts(t string) []int {
-	starts := []int{0}
-	for i := 0; i < len(t); i++ {
-		if t[i] == '\n' {
-			starts = append(starts, i+1)
+	starts := make([]int, 1, strings.Count(t, "\n")+1)
+	for i := strings.IndexByte(t, '\n'); i >= 0; {
+		starts = append(starts, i+1)
+		next := strings.IndexByte(t[i+1:], '\n')
+		if next < 0 {
+			break
 		}
+		i += 1 + next
 	}
 	return starts
 }

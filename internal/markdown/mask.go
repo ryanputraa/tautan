@@ -100,7 +100,7 @@ func maskBlocks(text string, b []byte) {
 		case item && rel <= 3:
 			lists = append(lists, indent+itemWidth)
 			paragraph = strings.TrimSpace(rest[min(itemWidth, len(rest)):]) != ""
-		case atxHeading.MatchString(rest), thematicBreak.MatchString(rest):
+		case rest[0] == '#' && atxHeading.MatchString(rest), isThematicBreak(rest):
 			paragraph = false
 		default:
 			paragraph = true
@@ -185,10 +185,16 @@ func measureIndent(line string) (int, string) {
 
 var thematicBreak = regexp.MustCompile(`^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$`)
 
+// isThematicBreak reports whether a line (without its indent) is a thematic break: three or
+// more of *, - or _, with spaces allowed between them.
+func isThematicBreak(rest string) bool {
+	return rest != "" && strings.IndexByte("*-_", rest[0]) >= 0 && thematicBreak.MatchString(rest)
+}
+
 // listMarker reports whether a line (without its indent) starts a list item, and how many
 // columns the marker and the spaces after it take: "- " is 2, "10.  " is 5.
 func listMarker(rest string) (bool, int) {
-	if rest == "" || thematicBreak.MatchString(rest) {
+	if rest == "" || isThematicBreak(rest) {
 		return false, 0
 	}
 	i := 0

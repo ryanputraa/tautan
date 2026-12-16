@@ -13,8 +13,9 @@ import (
 var (
 	atxHeading   = regexp.MustCompile(`^(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$`)
 	setextMarker = regexp.MustCompile(`^(=+|-+)[ \t]*$`)
-	htmlHeading  = regexp.MustCompile(`(?is)<h([1-6])(?:\s[^>]*)?>(.*?)</h[1-6]\s*>`)
+	htmlHeading  = regexp.MustCompile(`(?is)^<h([1-6])(?:\s[^>]*)?>(.*?)</h[1-6]\s*>`)
 	anyTag       = regexp.MustCompile(`(?s)<!--.*?-->|</?[a-zA-Z][^>]*>`)
+	oneTag       = regexp.MustCompile(`^</?[a-zA-Z][^<>]*>$`)
 	entity       = regexp.MustCompile(`^&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});`)
 	shortcode    = regexp.MustCompile(`:[a-z0-9_+-]+:`)
 )
@@ -30,10 +31,7 @@ type heading struct {
 // headings, also inside block quotes, and <h1> to <h6> elements. It reads the original text for
 // the heading words and the masked text to skip headings inside code and comments.
 func headingAnchors(text, masked string) map[string]bool {
-	headings := markdownHeadings(text, masked)
-	for _, m := range htmlHeading.FindAllStringSubmatchIndex(masked, -1) {
-		headings = append(headings, heading{at: m[0], text: text[m[4]:m[5]], html: true})
-	}
+	headings := append(markdownHeadings(text, masked), htmlHeadings(text, masked)...)
 	sort.SliceStable(headings, func(i, j int) bool { return headings[i].at < headings[j].at })
 
 	anchors := map[string]bool{}
@@ -62,6 +60,46 @@ func headingAnchors(text, masked string) map[string]bool {
 	return anchors
 }
 
+// htmlHeadings finds <h1> to <h6> elements. Each opening tag is matched against the text up to
+// the next closing tag only, so unclosed tags can't make the search quadratic.
+func htmlHeadings(text, masked string) []heading {
+	var out []heading
+	var closes []int // where each closing tag ends
+	for i := strings.Index(masked, "</"); i >= 0; {
+		if isHeadingTag(masked[i+2:]) {
+			if end := strings.IndexByte(masked[i:], '>'); end >= 0 {
+				closes = append(closes, i+end+1)
+			}
+		}
+		next := strings.Index(masked[i+2:], "</")
+		if next < 0 {
+			break
+		}
+		i += 2 + next
+	}
+	for i := strings.IndexByte(masked, '<'); i >= 0; {
+		if isHeadingTag(masked[i+1:]) {
+			k := sort.SearchInts(closes, i+1)
+			if k < len(closes) {
+				if m := htmlHeading.FindStringSubmatchIndex(masked[i:closes[k]]); m != nil {
+					out = append(out, heading{at: i, text: text[i+m[4] : i+m[5]], html: true})
+				}
+			}
+		}
+		next := strings.IndexByte(masked[i+1:], '<')
+		if next < 0 {
+			break
+		}
+		i += 1 + next
+	}
+	return out
+}
+
+// isHeadingTag reports whether s starts with a heading tag name, h1 to h6.
+func isHeadingTag(s string) bool {
+	return len(s) >= 2 && (s[0] == 'h' || s[0] == 'H') && s[1] >= '1' && s[1] <= '6'
+}
+
 // markdownHeadings finds ATX headings ("## Title") and setext headings (a paragraph underlined
 // with === or ---).
 func markdownHeadings(text, masked string) []heading {
@@ -79,7 +117,7 @@ func markdownHeadings(text, masked string) []heading {
 		}
 		_, content := splitQuote(orig.at(n))
 		indent, rest := measureIndent(content)
-		if indent <= 3 {
+		if indent <= 3 && rest != "" && (rest[0] == '#' || rest[0] == '=' || rest[0] == '-') {
 			if m := atxHeading.FindStringSubmatch(rest); m != nil {
 				out = append(out, heading{at: orig.starts[n], text: m[2]})
 				para, notInPara = nil, false
@@ -106,7 +144,7 @@ func markdownHeadings(text, masked string) []heading {
 // startsOtherBlock reports whether a line starts a block that a setext underline can't turn
 // into a heading: a list item, a table row, a thematic break or an HTML block.
 func startsOtherBlock(rest string, indent int) bool {
-	if indent > 3 || thematicBreak.MatchString(rest) || strings.HasPrefix(rest, "|") {
+	if indent > 3 || isThematicBreak(rest) || strings.HasPrefix(rest, "|") {
 		return true
 	}
 	if item, _ := listMarker(rest); item {
@@ -161,6 +199,8 @@ func (s slugger) slug(text string) string {
 // emphasis markers are dropped. Images show nothing, unless alt is set.
 func headingText(s string, alt bool) string {
 	var t richText
+	pairs := pairBrackets(s)
+	gt := -1 // the next '>' at or after i, found once and reused
 	for i := 0; i < len(s); {
 		c := s[i]
 		switch {
@@ -182,12 +222,22 @@ func headingText(s string, alt bool) string {
 			t.add(code, true)
 			i = end + width
 		case c == '<':
-			if end, dest, ok := autolink(s, i); ok {
+			if gt < i {
+				if gt = strings.IndexByte(s[i:], '>'); gt >= 0 {
+					gt += i
+				} else {
+					gt = len(s) // none left: never search again
+				}
+			}
+			switch end, dest, ok := autolink(s, i); {
+			case ok:
 				t.add(dest, true)
 				i = end
-			} else if loc := anyTag.FindStringIndex(s[i:]); loc != nil && loc[0] == 0 {
-				i += loc[1]
-			} else {
+			case strings.HasPrefix(s[i:], "<!--"):
+				i = commentEnd(s, i)
+			case gt < len(s) && oneTag.MatchString(s[i:gt+1]):
+				i = gt + 1
+			default:
 				t.add("<", false)
 				i++
 			}
@@ -200,7 +250,7 @@ func headingText(s string, alt bool) string {
 				i++
 			}
 		case c == '[' || (c == '!' && i+1 < len(s) && s[i+1] == '['):
-			if inner, end, image, ok := linkAt(s, i); ok {
+			if inner, end, image, ok := linkAt(s, i, pairs); ok {
 				if !image || alt {
 					t.add(headingText(inner, alt), true)
 				}
@@ -220,12 +270,12 @@ func headingText(s string, alt bool) string {
 
 // linkAt reads a link or image at i: "[text](dest)", "[text][label]" or "[text][]". It returns
 // the link text and the index just past the link.
-func linkAt(s string, i int) (inner string, end int, image, ok bool) {
+func linkAt(s string, i int, pairs brackets) (inner string, end int, image, ok bool) {
 	open := i
 	if s[i] == '!' {
 		open, image = i+1, true
 	}
-	closeAt := matchBracket(s, open)
+	closeAt := pairs.match(open)
 	if closeAt < 0 || closeAt+1 >= len(s) {
 		return "", 0, false, false
 	}
@@ -236,7 +286,7 @@ func linkAt(s string, i int) (inner string, end int, image, ok bool) {
 			return inner, e, image, true
 		}
 	case '[':
-		if e := matchBracket(s, closeAt+1); e >= 0 {
+		if e := pairs.match(closeAt + 1); e >= 0 {
 			return inner, e + 1, image, true
 		}
 	}
