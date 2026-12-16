@@ -269,3 +269,21 @@ func TestRunRelativeRoot(t *testing.T) {
 		t.Fatalf("paths are not shown relative to the root, or the exclude was missed:\n%s", out.String())
 	}
 }
+
+func TestNamedFilesAreCheckedEvenIfExcluded(t *testing.T) {
+	root := fixture(t)
+	t.Chdir(root)
+	var out bytes.Buffer
+	o := Options{
+		Paths:   []string{"docs/api.md"},
+		Config:  config.Config{Exclude: []string{"docs/api.md"}},
+		Offline: true,
+		Stdout:  &out,
+	}
+	if _, err := Run(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "in 1 file") {
+		t.Fatalf("a file named on the command line was excluded:\n%s", out.String())
+	}
+}

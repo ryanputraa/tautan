@@ -355,8 +355,8 @@ func collect(paths []string, root string, excludes []config.Glob) ([]string, err
 		}
 		return false
 	}
-	add := func(p string) {
-		if !seen[p] && !excluded(p) {
+	add := func(p string, named bool) {
+		if !seen[p] && (named || !excluded(p)) {
 			seen[p] = true
 			files = append(files, p)
 		}
@@ -367,7 +367,9 @@ func collect(paths []string, root string, excludes []config.Glob) ([]string, err
 			return nil, fmt.Errorf("%s: no such file or directory", p)
 		}
 		if !info.IsDir() {
-			add(filepath.Clean(p)) // a file named on the command line is read whatever its extension
+			// A file named on the command line is read whatever its extension,
+			// and even if an exclude pattern matches it.
+			add(filepath.Clean(p), true)
 			continue
 		}
 		err = filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
@@ -381,7 +383,7 @@ func collect(paths []string, root string, excludes []config.Glob) ([]string, err
 				return nil
 			}
 			if markdownExt[strings.ToLower(filepath.Ext(path))] {
-				add(path)
+				add(path, false)
 			}
 			return nil
 		})
