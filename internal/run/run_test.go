@@ -158,7 +158,7 @@ func TestRunFormats(t *testing.T) {
 	o, out = options(t, root)
 	o.Format = "markdown"
 	Run(context.Background(), o)
-	if !strings.Contains(out.String(), "| ❌ | `README.md:5` | http://docs.site.dev/gone | 404 Not Found |") {
+	if !strings.Contains(out.String(), "| ❌ | `README.md:5:41` | `http://docs.site.dev/gone` | 404 Not Found |") {
 		t.Errorf("markdown:\n%s", out)
 	}
 

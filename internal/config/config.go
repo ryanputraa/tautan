@@ -75,10 +75,8 @@ func Load(path string) (Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
-	for _, p := range c.Ignore {
-		if _, err := regexp.Compile(p); err != nil {
-			return c, fmt.Errorf("%s: ignore pattern %q: %w", path, p, err)
-		}
+	if err := c.validate(); err != nil {
+		return c, fmt.Errorf("%s: %w", path, err)
 	}
 	for host, h := range c.Headers {
 		for k, v := range h {
@@ -86,6 +84,35 @@ func Load(path string) (Config, error) {
 		}
 	}
 	return c, nil
+}
+
+// validate catches values that would make a run fail in a confusing way, or silently do
+// something other than what was meant.
+func (c Config) validate() error {
+	for _, p := range c.Ignore {
+		if _, err := regexp.Compile(p); err != nil {
+			return fmt.Errorf("ignore pattern %q: %w", p, err)
+		}
+	}
+	switch {
+	case c.Concurrency < 0, c.PerHost < 0:
+		return errors.New("concurrency and perHost must be positive")
+	case c.Retries != nil && *c.Retries < 0:
+		return errors.New("retries must be 0 or more")
+	case c.Timeout < 0, c.MaxRetryWait < 0, c.CacheTTL < 0:
+		return errors.New("durations must be positive")
+	}
+	for _, code := range c.Accept {
+		if code < 100 || code > 999 {
+			return fmt.Errorf("accept: %d is not an HTTP status code", code)
+		}
+	}
+	for host := range c.Headers {
+		if strings.ContainsAny(host, "/:") {
+			return fmt.Errorf("headers: %q should be a bare host name, like api.github.com", host)
+		}
+	}
+	return nil
 }
 
 var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)

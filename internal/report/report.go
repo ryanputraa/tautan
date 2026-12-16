@@ -134,11 +134,18 @@ func SummaryLine(s Summary) string {
 	if len(parts) == 0 {
 		parts = append(parts, "all good")
 	}
-	extra := ""
+	var notes []string
 	if s.Skipped > 0 {
-		extra = fmt.Sprintf(" (%d skipped)", s.Skipped)
+		notes = append(notes, fmt.Sprintf("%d skipped", s.Skipped))
 	}
-	return head + ": " + strings.Join(parts, ", ") + "." + extra
+	if s.Cached > 0 {
+		notes = append(notes, fmt.Sprintf("%d from the cache", s.Cached))
+	}
+	line := head + ": " + strings.Join(parts, ", ") + "."
+	if len(notes) > 0 {
+		line += " (" + strings.Join(notes, ", ") + ")"
+	}
+	return line
 }
 
 // GitHub writes workflow commands, so each problem shows on the line it is on in a pull request.
@@ -167,7 +174,8 @@ func Markdown(w io.Writer, findings []Finding, s Summary) {
 		if f.Result.Status == check.Warning {
 			mark = "⚠️"
 		}
-		fmt.Fprintf(w, "| %s | `%s:%d` | %s | %s |\n", mark, f.File, f.Line, cell(f.Dest), cell(describe(f.Result)))
+		where := fmt.Sprintf("%s:%d:%d", f.File, f.Line, f.Col)
+		fmt.Fprintf(w, "| %s | %s | %s | %s |\n", mark, cell(code(where)), cell(code(f.Dest)), cell(describe(f.Result)))
 	}
 }
 
@@ -209,6 +217,19 @@ func plural(n int, word string) string {
 	return word + "s"
 }
 
+// code wraps s in a code span, with a backtick run longer than any inside it.
+func code(s string) string {
+	fence := "`"
+	for strings.Contains(s, fence) {
+		fence += "`"
+	}
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
+		s = " " + s + " "
+	}
+	return fence + s + fence
+}
+
+// cell makes text safe inside a table cell: a pipe would start a new column.
 func cell(s string) string {
 	return strings.NewReplacer("|", `\|`, "\n", " ").Replace(s)
 }

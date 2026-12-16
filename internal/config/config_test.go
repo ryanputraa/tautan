@@ -44,6 +44,11 @@ func TestLoadRejectsMistakes(t *testing.T) {
 		"bad duration":  `{"timeout": 10}`,
 		"bad regexp":    `{"ignore": ["("]}`,
 		"not json":      `ignore: x`,
+		"negative":      `{"perHost": -1}`,
+		"retries":       `{"retries": -1}`,
+		"duration":      `{"cacheTTL": "-1h"}`,
+		"status":        `{"accept": [42]}`,
+		"header host":   `{"headers": {"https://api.github.com": {"A": "b"}}}`,
 	} {
 		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "_"))
 		os.WriteFile(path, []byte(body), 0o644)

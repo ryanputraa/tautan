@@ -22,10 +22,13 @@ func TestSummary(t *testing.T) {
 	if s != want {
 		t.Fatalf("got %+v", s)
 	}
-	if got := SummaryLine(s); got != "Checked 4 links in 2 files: 1 broken, 1 warning. (1 skipped)" {
+	if got := SummaryLine(s); got != "Checked 4 links in 2 files: 1 broken, 1 warning. (1 skipped, 1 from the cache)" {
 		t.Fatalf("line: %q", got)
 	}
 	if got := SummaryLine(Summary{Files: 1, Links: 1}); got != "Checked 1 link in 1 file: all good." {
+		t.Fatalf("singular: %q", got)
+	}
+	if got := SummaryLine(Summary{Files: 1, Links: 3, Cached: 2}); got != "Checked 3 links in 1 file: all good. (2 from the cache)" {
 		t.Fatalf("singular: %q", got)
 	}
 }
@@ -37,7 +40,7 @@ func TestTextGroupsByFile(t *testing.T) {
 		"  9:4      ! https://y.dev  moved permanently, update the link → https://y.dev/new\n\n" +
 		"b.md\n" +
 		"  2:1      ✗ https://x.dev/a,b  404 Not Found\n\n" +
-		"Checked 4 links in 2 files: 1 broken, 1 warning. (1 skipped)\n"
+		"Checked 4 links in 2 files: 1 broken, 1 warning. (1 skipped, 1 from the cache)\n"
 	if b.String() != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", b.String(), want)
 	}
@@ -63,8 +66,8 @@ func TestGitHubEscaping(t *testing.T) {
 func TestMarkdownTable(t *testing.T) {
 	var b bytes.Buffer
 	Markdown(&b, sample, Summarize(sample, 2))
-	if !strings.Contains(b.String(), "| ⚠️ | `a.md:9` | https://y.dev |") ||
-		!strings.Contains(b.String(), "| ❌ | `b.md:2` | https://x.dev/a,b | 404 Not Found |") {
+	if !strings.Contains(b.String(), "| ⚠️ | `a.md:9:4` | `https://y.dev` |") ||
+		!strings.Contains(b.String(), "| ❌ | `b.md:2:1` | `https://x.dev/a,b` | 404 Not Found |") {
 		t.Fatalf("got:\n%s", b.String())
 	}
 
@@ -73,5 +76,15 @@ func TestMarkdownTable(t *testing.T) {
 	Markdown(&b, clean, Summarize(clean, 1))
 	if strings.Contains(b.String(), "|") {
 		t.Fatalf("table for a clean run:\n%s", b.String())
+	}
+}
+
+func TestMarkdownCellsAreSafe(t *testing.T) {
+	var b bytes.Buffer
+	findings := []Finding{{File: "a.md", Line: 1, Col: 1, Dest: "x`y|<b>z</b>",
+		Result: check.Result{Status: check.Broken, Reason: "bad | reason", Fix: "#fix"}}}
+	Markdown(&b, findings, Summarize(findings, 1))
+	if !strings.Contains(b.String(), "| ``x`y\\|<b>z</b>`` | bad \\| reason (did you mean #fix?) |") {
+		t.Fatalf("got:\n%s", b.String())
 	}
 }
