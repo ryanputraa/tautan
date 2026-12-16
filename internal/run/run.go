@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -91,13 +92,15 @@ func Run(ctx context.Context, o Options) (int, error) {
 	}
 	var findings []report.Finding
 	var web []pending
-	for _, file := range files {
-		src, err := os.ReadFile(file)
-		if err != nil {
-			return ExitUsage, err
-		}
-		doc := markdown.Parse(src)
-		local.SetAnchors(file, doc.Anchors)
+	docs, err := parseAll(files)
+	if err != nil {
+		return ExitUsage, err
+	}
+	for i, file := range files {
+		local.SetAnchors(file, docs[i].Anchors)
+	}
+	for i, file := range files {
+		doc := docs[i]
 		shown := display(root, file)
 		for _, l := range doc.Links {
 			if l.Kind == markdown.Reference {
@@ -204,6 +207,34 @@ func Run(ctx context.Context, o Options) (int, error) {
 		return ExitBroken, nil
 	}
 	return ExitOK, nil
+}
+
+// parseAll reads and parses files on every CPU, returning documents in the same order.
+func parseAll(files []string) ([]*markdown.Document, error) {
+	docs := make([]*markdown.Document, len(files))
+	errs := make([]error, len(files))
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), len(files)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				src, err := os.ReadFile(files[i])
+				if err != nil {
+					errs[i] = err
+					continue
+				}
+				docs[i] = markdown.Parse(src)
+			}
+		}()
+	}
+	for i := range files {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	return docs, errors.Join(errs...)
 }
 
 func appendSummary(path string, findings []report.Finding, s report.Summary) error {
