@@ -21,6 +21,9 @@ type Result struct {
 	Reason string `json:"reason,omitempty"`
 	// RedirectedTo is set when the request ended at a different address.
 	RedirectedTo string `json:"redirected_to,omitempty"`
+	// Fix is the link as it was probably meant, for a typo, a wrong letter case or a renamed
+	// heading.
+	Fix string `json:"fix,omitempty"`
 	// Cached is true when the verdict came from the cache file instead of a request.
 	Cached bool `json:"cached,omitempty"`
 }

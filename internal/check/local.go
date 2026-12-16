@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
@@ -20,11 +21,16 @@ type Local struct {
 	Anchors bool
 
 	mu      sync.Mutex
-	anchors map[string]map[string]bool
+	anchors map[string]map[string]bool // by file
+	dirs    map[string][]string        // directory listings, by directory
 }
 
-// githubLine matches GitHub's line fragments such as #L10 or #L10-L20, which are not headings.
-var githubLine = regexp.MustCompile(`^L\d+(-L\d+)?$`)
+// githubLine matches GitHub's line fragments such as #L10, #L10-L20 or #L10C5-L12C3, which
+// are not headings.
+var githubLine = regexp.MustCompile(`^L\d+(C\d+)?(-L\d+(C\d+)?)?$`)
+
+// markupExt lists the files whose anchors can be checked.
+var markupExt = map[string]bool{".md": true, ".markdown": true, ".mdx": true, ".html": true, ".htm": true}
 
 // Check resolves dest as written in the file at from.
 func (l *Local) Check(from, dest string) Result {
@@ -36,24 +42,29 @@ func (l *Local) Check(from, dest string) Result {
 
 	target := from
 	if pathPart != "" {
+		dir := filepath.Dir(from)
 		if strings.HasPrefix(pathPart, "/") {
-			target = filepath.Join(l.root(), filepath.FromSlash(pathPart))
-		} else {
-			target = filepath.Join(filepath.Dir(from), filepath.FromSlash(pathPart))
+			dir = l.root()
 		}
+		fixed, exact, found := l.resolve(dir, pathPart)
+		switch {
+		case !found:
+			res := Result{Status: Broken, Reason: "file not found: " + l.display(filepath.Join(dir, filepath.FromSlash(pathPart)))}
+			if fixed != pathPart {
+				res.Fix = withFragment(fixed, fragment)
+			}
+			return res
+		case !exact:
+			return Result{Status: Broken, Reason: "wrong letter case", Fix: withFragment(fixed, fragment)}
+		}
+		target = filepath.Join(dir, filepath.FromSlash(fixed))
 		info, err := os.Stat(target)
 		if err != nil {
 			return Result{Status: Broken, Reason: "file not found: " + l.display(target)}
 		}
-		if actual, ok := exactName(target); !ok {
-			return Result{Status: Broken, Reason: fmt.Sprintf("wrong letter case: the file is %s", actual)}
-		}
 		if info.IsDir() {
-			if fragment == "" {
-				return Result{Status: OK}
-			}
 			readme := findReadme(target)
-			if readme == "" {
+			if fragment == "" || readme == "" {
 				return Result{Status: OK}
 			}
 			target = readme
@@ -63,14 +74,114 @@ func (l *Local) Check(from, dest string) Result {
 	if fragment == "" || !l.Anchors {
 		return Result{Status: OK}
 	}
-	return l.checkFragment(target, fragment)
+	return l.checkFragment(target, pathPart, fragment)
 }
 
-func (l *Local) checkFragment(file, fragment string) Result {
-	ext := strings.ToLower(filepath.Ext(file))
-	switch ext {
-	case ".md", ".markdown", ".mdx", ".html", ".htm":
-	default:
+func withFragment(path, fragment string) string {
+	if fragment == "" {
+		return path
+	}
+	return path + "#" + fragment
+}
+
+// resolve follows a link's path from dir one part at a time, the way a case-sensitive file
+// system such as GitHub's would. It returns the path with each part spelled as it is on disk,
+// whether every part was already spelled that way, and whether the target exists. When only
+// the last part is missing, the path names the closest file there instead, as a suggestion.
+func (l *Local) resolve(dir, link string) (fixed string, exact, found bool) {
+	parts := strings.Split(link, "/")
+	cur := dir
+	if strings.HasPrefix(link, "/") {
+		parts = parts[1:]
+	}
+	exact = true
+	for i, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			cur = filepath.Join(cur, part)
+			continue
+		}
+		names, ok := l.list(cur)
+		if !ok {
+			// The directory can't be listed, so its letter case can't be compared.
+			cur = filepath.Join(cur, part)
+			continue
+		}
+		name, match := matchName(names, part)
+		switch match {
+		case nameMissing:
+			if near := closest(part, names); near != "" && i == len(parts)-1 {
+				parts[i] = near
+				return strings.Join(withRoot(link, parts), "/"), false, false
+			}
+			return link, false, false
+		case nameOtherCase:
+			exact = false
+			parts[i] = name
+		}
+		cur = filepath.Join(cur, name)
+	}
+	if _, err := os.Stat(cur); err != nil {
+		return link, exact, false
+	}
+	return strings.Join(withRoot(link, parts), "/"), exact, true
+}
+
+func withRoot(link string, parts []string) []string {
+	if strings.HasPrefix(link, "/") {
+		return append([]string{""}, parts...)
+	}
+	return parts
+}
+
+type nameMatch int
+
+const (
+	nameExact nameMatch = iota
+	nameOtherCase
+	nameMissing
+)
+
+// matchName finds part among a directory's names, letter for letter or ignoring case. On
+// macOS and Windows a link to "Readme.md" opens README.md, and then 404s on GitHub.
+func matchName(names []string, part string) (string, nameMatch) {
+	i := sort.SearchStrings(names, part)
+	if i < len(names) && names[i] == part {
+		return part, nameExact
+	}
+	for _, n := range names {
+		if strings.EqualFold(n, part) {
+			return n, nameOtherCase
+		}
+	}
+	return part, nameMissing
+}
+
+// list returns the sorted names in a directory, read once per run.
+func (l *Local) list(dir string) ([]string, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if names, ok := l.dirs[dir]; ok {
+		return names, names != nil
+	}
+	if l.dirs == nil {
+		l.dirs = map[string][]string{}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		l.dirs[dir] = nil
+		return nil, false
+	}
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name()
+	}
+	sort.Strings(names)
+	l.dirs[dir] = names
+	return names, true
+}
+
+func (l *Local) checkFragment(file, pathPart, fragment string) Result {
+	if !markupExt[strings.ToLower(filepath.Ext(file))] {
 		return Result{Status: OK} // #L10 on a source file and the like: nothing to check
 	}
 	if githubLine.MatchString(fragment) {
@@ -83,10 +194,21 @@ func (l *Local) checkFragment(file, fragment string) Result {
 	if err != nil {
 		return Result{Status: Broken, Reason: "cannot read " + l.display(file)}
 	}
-	if anchors[strings.ToLower(fragment)] {
+	want := strings.ToLower(fragment)
+	// GitHub prefixes the ids it renders with "user-content-"; links may use either form.
+	if anchors[want] || anchors[strings.TrimPrefix(want, "user-content-")] {
 		return Result{Status: OK}
 	}
-	return Result{Status: Broken, Reason: fmt.Sprintf("no heading or anchor #%s in %s", fragment, l.display(file))}
+	res := Result{Status: Broken, Reason: fmt.Sprintf("no heading or anchor #%s in %s", fragment, l.display(file))}
+	names := make([]string, 0, len(anchors))
+	for a := range anchors {
+		names = append(names, a)
+	}
+	sort.Strings(names)
+	if near := closest(want, names); near != "" {
+		res.Fix = withFragment(pathPart, near)
+	}
+	return res
 }
 
 func (l *Local) anchorsOf(file string) (map[string]bool, error) {
@@ -125,41 +247,33 @@ func (l *Local) root() string {
 }
 
 func (l *Local) display(path string) string {
-	if rel, err := filepath.Rel(l.root(), path); err == nil && !strings.HasPrefix(rel, "..") {
-		return filepath.ToSlash(rel)
+	return DisplayPath(l.root(), path)
+}
+
+// DisplayPath shows path relative to root when it is inside it, with forward slashes.
+func DisplayPath(root, path string) string {
+	absRoot, err1 := filepath.Abs(root)
+	absPath, err2 := filepath.Abs(path)
+	if err1 == nil && err2 == nil {
+		if rel, err := filepath.Rel(absRoot, absPath); err == nil && rel != ".." &&
+			!strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return filepath.ToSlash(rel)
+		}
 	}
 	return filepath.ToSlash(path)
 }
 
-// exactName reports whether the last part of path matches the name on disk letter for letter.
-// On macOS and Windows a link to "Readme.md" opens README.md locally and then 404s on GitHub.
-func exactName(path string) (string, bool) {
-	dir, name := filepath.Split(path)
-	if dir == "" {
-		dir = "."
-	}
+// findReadme returns the file GitHub shows for a directory, or "".
+func findReadme(dir string) string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return name, true
+		return ""
 	}
-	for _, e := range entries {
-		if e.Name() == name {
-			return name, true
-		}
-	}
-	for _, e := range entries {
-		if strings.EqualFold(e.Name(), name) {
-			return e.Name(), false
-		}
-	}
-	return name, true
-}
-
-func findReadme(dir string) string {
-	for _, name := range []string{"README.md", "readme.md", "Readme.md", "README.markdown", "index.md"} {
-		p := filepath.Join(dir, name)
-		if _, err := os.Stat(p); err == nil {
-			return p
+	for _, want := range []string{"readme.md", "readme.markdown", "readme.mdx", "index.md"} {
+		for _, e := range entries {
+			if !e.IsDir() && strings.EqualFold(e.Name(), want) {
+				return filepath.Join(dir, e.Name())
+			}
 		}
 	}
 	return ""

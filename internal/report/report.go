@@ -196,6 +196,9 @@ func describe(r check.Result) string {
 	if r.RedirectedTo != "" && r.Status != check.OK {
 		reason += " → " + r.RedirectedTo
 	}
+	if r.Fix != "" {
+		reason += " (did you mean " + r.Fix + "?)"
+	}
 	return reason
 }
 
