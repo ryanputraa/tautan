@@ -140,7 +140,7 @@ Second one
 `))
 	want := []string{
 		"getting-started", "the-run-command", "getting-started-1", "über-links--more",
-		"setext-heading", "second-one", "custom-spot", "legacy", "qa-whats-new",
+		"setext-heading", "second-one", "custom-spot", "legacy", "x", "qa-whats-new",
 	}
 	for _, a := range want {
 		if !doc.Anchors[a] {
@@ -162,12 +162,187 @@ func TestSlug(t *testing.T) {
 		"snake_case and kebab-ok": "snake_case-and-kebab-ok",
 		"Two  spaces":             "two--spaces",
 		"Résumé 日本語":              "résumé-日本語",
-		"![icon](i.png) Setup":    "icon-setup",
+		"![icon](i.png) Setup":    "-setup",
 		"<em>Bold</em> move":      "bold-move",
 	}
 	for in, want := range cases {
 		if got := Slug(in); got != want {
 			t.Errorf("Slug(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestColumnsCountCharactersOfTheOriginal(t *testing.T) {
+	// The code span is masked byte by byte; the column must still count "ü" once.
+	doc := Parse([]byte("`ü` [x](a.md)"))
+	if l := doc.Links[0]; l.Line != 1 || l.Col != 9 {
+		t.Fatalf("position = %d:%d, want 1:9", l.Line, l.Col)
+	}
+}
+
+func TestByteOrderMark(t *testing.T) {
+	doc := Parse([]byte("\ufeff# Title\n[x](a.md)\n"))
+	if !doc.Anchors["title"] {
+		t.Fatalf("anchors = %v", doc.Anchors)
+	}
+	if l := doc.Links[0]; l.Line != 2 || l.Col != 5 {
+		t.Fatalf("position = %d:%d", l.Line, l.Col)
+	}
+}
+
+func TestIndentedCodeIsSkipped(t *testing.T) {
+	doc := Parse([]byte("Example:\n\n    [code](code.md) https://code.example.org\n\n" +
+		"\tcurl https://tab.example.org\n\n" +
+		"A paragraph\n    [lazy](lazy.md) continues it.\n\n" +
+		"- item\n\n    [item](item.md) belongs to the item.\n\n" +
+		"10. item\n\n        [code](deep.md) is code inside the item.\n"))
+	want := []string{"inline lazy.md", "inline item.md"}
+	if got := dests(doc); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestFencesUnderListItemsAndQuotes(t *testing.T) {
+	doc := Parse([]byte("1. Install:\n\n    ```sh\n    curl https://list.example.org/x\n\n    [x](fenced.md)\n    ```\n\n" +
+		"> ```\n> [q](quoted.md)\n> ```\n> [ok](ok.md)\n\n" +
+		"````\n```\n[still](code.md)\n````\n[after](after.md)\n"))
+	want := []string{"inline ok.md", "inline after.md"}
+	if got := dests(doc); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestCommentsAndCodeSpansDoNotOverlap(t *testing.T) {
+	doc := Parse([]byte("`<!--` [real](real.md) and `-->`\n<!-- `a [hidden](hidden.md) -->\n[after](after.md)\n" +
+		"<!--\n\n[c](c.md)\n\n--> <!--> [empty](empty.md)\n"))
+	want := []string{"inline real.md", "inline after.md", "inline empty.md"}
+	if got := dests(doc); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestDefinitionsInBlockQuotesAndLists(t *testing.T) {
+	doc := Parse([]byte("> [quoted]: quoted.md\n\n- item\n\n    [listed]: listed.md \"Title\"\n\nUse [a][quoted] and [b][listed].\n"))
+	want := []string{"definition quoted.md", "definition listed.md", "reference quoted.md", "reference listed.md"}
+	if got := dests(doc); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestTitlesAndLinkTextAreNotLinks(t *testing.T) {
+	doc := Parse([]byte(`[a](a.md "see [x][y] and https://title.example.org") [https://text.example.org/x](https://dest.example.org/y)`))
+	want := []string{"inline a.md", "inline https://dest.example.org/y"}
+	if got := dests(doc); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestHTMLAttributes(t *testing.T) {
+	doc := Parse([]byte(`<div data-url="https://attr.example.org/z">x</div> <img src=unquoted.png?v=1 width=10>
+<a name="one" id="Two"></a> <meta name="description" content="x"> <A HREF='#one'>up</A>`))
+	want := []string{"html unquoted.png?v=1", "html #one"}
+	if got := dests(doc); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+	if !doc.Anchors["one"] || !doc.Anchors["two"] || doc.Anchors["description"] {
+		t.Fatalf("anchors = %v", doc.Anchors)
+	}
+}
+
+func TestSubscriptsAreNotReferences(t *testing.T) {
+	doc := Parse([]byte("Read matrix[0][1] and a[i][j], but not [this][missing].\n"))
+	want := []string{"undefined missing"}
+	if got := dests(doc); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestNestedReferenceImage(t *testing.T) {
+	doc := Parse([]byte("[![Build][badge]][ci] [![x][nope]][ci]\n\n[badge]: b.svg\n[ci]: https://ci.example.org/x\n"))
+	want := []string{
+		"reference https://ci.example.org/x", "reference b.svg",
+		"reference https://ci.example.org/x", "undefined nope",
+		"definition b.svg", "definition https://ci.example.org/x",
+	}
+	if got := dests(doc); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestTOMLFrontMatter(t *testing.T) {
+	doc := Parse([]byte("+++\ntitle = \"https://toml.example.org\"\n+++\n# After\n"))
+	if len(doc.Links) != 0 || !doc.Anchors["after"] {
+		t.Fatalf("links %v, anchors %v", doc.Links, doc.Anchors)
+	}
+}
+
+func TestSlugsLikeGitHub(t *testing.T) {
+	cases := map[string]string{
+		"The __init__ method":                  "the-init-method",
+		"my_var and snake_case_name":           "my_var-and-snake_case_name",
+		`Escaped \_under\_`:                    "escaped-_under_",
+		"Tom &amp; Jerry":                      "tom--jerry",
+		"`a&amp;b` code keeps entities":        "aampb-code-keeps-entities",
+		"<https://x.org> autolink":             "httpsxorg-autolink",
+		"🎉 Party":                              "-party",
+		"1️⃣ One":                              "1️⃣-one",
+		"C++ & C#":                             "c--c",
+		"2.0.1 Release (2024-01-01)":           "201-release-2024-01-01",
+		"[link](x.md) and **strong**!":         "link-and-strong",
+		"Who's \"quoted\"? ¿Qué?":              "whos-quoted-qué",
+		"Ref [text][label] link":               "ref-text-link",
+		"<span id=\"x\">Inline</span> HTML":    "inline-html",
+		"Unclosed `tick and [bracket":          "unclosed-tick-and-bracket",
+		"Under_scores_ at _word_ edges_":       "under_scores_-at-word-edges_",
+		"Tab\tinside":                          "tabinside",
+		"Fullwidth＿connector":                  "fullwidth＿connector",
+		"Wiki [[Page]] style":                  "wiki-page-style",
+		"A & B &copy; &#169; &#xA9; &bogus; x": "a--b----bogus-x",
+	}
+	for in, want := range cases {
+		if got := Slug(in); got != want {
+			t.Errorf("Slug(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestHeadingsOfEveryKind(t *testing.T) {
+	doc := Parse([]byte(`> ## Quoted heading
+
+First line
+second line
+===
+
+- list item
+---
+
+| table |
+---
+
+<h1 align="center">
+  My  <b>Project</b>
+</h1>
+
+## :tada: Release
+## ![logo](logo.png) Setup
+`))
+	for _, a := range []string{"quoted-heading", "first-linesecond-line", "my-project", "tada-release", "-release", "-setup", "logo-setup"} {
+		if !doc.Anchors[a] {
+			t.Errorf("missing anchor %q", a)
+		}
+	}
+	for _, a := range []string{"list-item", "table"} {
+		if doc.Anchors[a] {
+			t.Errorf("%q is not a heading", a)
+		}
+	}
+}
+
+func TestRepeatedHeadingsAreNumberedLikeGitHub(t *testing.T) {
+	doc := Parse([]byte("# Foo\n# Foo\n# Foo-1\n# Foo\n"))
+	for _, a := range []string{"foo", "foo-1", "foo-1-1", "foo-2"} {
+		if !doc.Anchors[a] {
+			t.Errorf("missing anchor %q in %v", a, doc.Anchors)
 		}
 	}
 }

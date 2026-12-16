@@ -2,20 +2,23 @@
 //
 // It is not a full CommonMark parser. It covers what link checking needs: inline links and
 // images, reference links and their definitions, autolinks, bare URLs, href and src in inline
-// HTML, and the anchors GitHub generates for headings. Fenced code, inline code, HTML comments
-// and front matter are skipped, so examples in code are never reported.
+// HTML, and the anchors GitHub generates for headings. Front matter, fenced and indented code,
+// inline code and HTML comments are skipped, so examples in code are never reported.
 package markdown
 
 import (
 	"html"
 	"regexp"
+	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
 // Kind says how a link was written.
 type Kind string
 
+// The kinds of link Parse reports.
 const (
 	Inline     Kind = "inline"     // [text](dest)
 	Image      Kind = "image"      // ![alt](src)
@@ -38,41 +41,42 @@ type Link struct {
 // Document is what Parse found in one file.
 type Document struct {
 	Links []Link
-	// Anchors holds every fragment that leads somewhere in this file: heading slugs and
-	// explicit id or name attributes.
+	// Anchors holds every fragment that leads somewhere in this file, lowercased: heading
+	// slugs and explicit id or name attributes.
 	Anchors map[string]bool
 }
 
 // Parse reads Markdown source and returns its links and anchors.
 func Parse(src []byte) *Document {
 	text := strings.ReplaceAll(string(src), "\r\n", "\n")
+	text = strings.TrimPrefix(text, "\ufeff")
 	masked := mask(text)
-	p := &parser{text: masked, lines: lineStarts(masked), refs: map[string]refDef{}}
+	p := &parser{orig: text, text: masked, lines: lineStarts(masked), refs: map[string]string{}}
 	doc := &Document{Anchors: headingAnchors(text, masked)}
 
 	p.definitions()
 	p.inline()
-	p.htmlAttrs()
+	p.htmlTags(doc.Anchors)
 	p.bare()
 
-	for _, m := range anchorAttr.FindAllStringSubmatch(masked, -1) {
-		doc.Anchors[strings.ToLower(firstNonEmpty(m[2], m[3]))] = true
-	}
 	doc.Links = p.links
-	sortLinks(doc.Links)
+	sort.SliceStable(doc.Links, func(i, j int) bool {
+		a, b := doc.Links[i], doc.Links[j]
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		return a.Col < b.Col
+	})
 	return doc
 }
 
-type refDef struct {
-	dest string
-}
-
 type parser struct {
-	text     string
+	orig     string // the source, for columns
+	text     string // the source with code and comments blanked out
 	lines    []int
-	refs     map[string]refDef
+	refs     map[string]string // normalized label to destination
 	links    []Link
-	consumed []span // byte ranges already read as a link, so the bare-URL pass skips them
+	consumed []span // byte ranges already read as a link or tag, so the bare-URL pass skips them
 }
 
 type span struct{ from, to int }
@@ -82,34 +86,21 @@ func (p *parser) add(dest string, kind Kind, at int) {
 	p.links = append(p.links, Link{Dest: dest, Kind: kind, Line: line, Col: col})
 }
 
+// position turns a byte offset into a line and a column counted in characters of the original
+// text, since masking turns each byte of a multi-byte character into its own space.
 func (p *parser) position(at int) (int, int) {
-	lo, hi := 0, len(p.lines)-1
-	for lo < hi {
-		mid := (lo + hi + 1) / 2
-		if p.lines[mid] <= at {
-			lo = mid
-		} else {
-			hi = mid - 1
-		}
-	}
-	return lo + 1, utf8.RuneCountInString(p.text[p.lines[lo]:at]) + 1
+	line := sort.Search(len(p.lines), func(i int) bool { return p.lines[i] > at }) - 1
+	return line + 1, utf8.RuneCountInString(p.orig[p.lines[line]:at]) + 1
 }
 
 func (p *parser) consume(from, to int) { p.consumed = append(p.consumed, span{from, to}) }
 
-func (p *parser) isConsumed(at int) bool {
-	for _, s := range p.consumed {
-		if at >= s.from && at < s.to {
-			return true
-		}
-	}
-	return false
-}
-
 // ---------------------------------------------------------------------------------------------
 // Reference definitions
 
-var definitionLine = regexp.MustCompile(`(?m)^ {0,3}\[([^\]\n]+)\]:[ \t]*\n?[ \t]*(<[^>\n]*>|\S+)`)
+// definitionLine matches "[label]: dest", also inside block quotes and indented under a list
+// item. Indented code is already blanked out, so indentation alone can't make a false match.
+var definitionLine = regexp.MustCompile(`(?m)^[ \t]*(?:>[ \t]?)*[ \t]*\[((?:[^\]\\\n]|\\.)+)\]:[ \t]*\n?(?:[ \t]*>)*[ \t]*(<[^>\n]*>|\S+)`)
 
 func (p *parser) definitions() {
 	for _, m := range definitionLine.FindAllStringSubmatchIndex(p.text, -1) {
@@ -121,21 +112,18 @@ func (p *parser) definitions() {
 		if strings.HasPrefix(dest, "<") {
 			dest = dest[1 : len(dest)-1]
 		}
+		dest = cleanDest(dest)
 		key := normalizeLabel(label)
 		if _, seen := p.refs[key]; !seen { // the first definition wins
-			p.refs[key] = refDef{dest: cleanDest(dest)}
+			p.refs[key] = dest
 		}
-		p.add(cleanDest(dest), Definition, m[4])
+		p.add(dest, Definition, m[4])
 		p.consume(m[0], m[1])
 	}
 	// Blank the definitions out so their [label] is not read again as a shortcut link.
 	b := []byte(p.text)
 	for _, s := range p.consumed {
-		for i := s.from; i < s.to; i++ {
-			if b[i] != '\n' {
-				b[i] = ' '
-			}
-		}
+		blank(b, s.from, s.to)
 	}
 	p.text = string(b)
 }
@@ -149,7 +137,14 @@ func normalizeLabel(s string) string {
 
 func (p *parser) inline() {
 	t := p.text
+	// skip maps the start of a link's "(dest)" or "[label]" part to its end, so the loop reads
+	// link text, where images can nest, but never a destination or title.
+	skip := map[int]int{}
 	for i := 0; i < len(t); i++ {
+		if end, ok := skip[i]; ok {
+			i = end - 1
+			continue
+		}
 		switch t[i] {
 		case '\\':
 			i++
@@ -162,59 +157,72 @@ func (p *parser) inline() {
 				i = end - 1
 			}
 		case '[':
-			image := i > 0 && t[i-1] == '!' && (i < 2 || t[i-2] != '\\')
-			start := i
-			if image {
-				start = i - 1
-			}
-			closeAt := matchBracket(t, i)
-			if closeAt < 0 {
-				continue
-			}
-			label := t[i+1 : closeAt]
-			if strings.HasPrefix(label, "^") {
-				continue // footnote
-			}
-			after := closeAt + 1
-			if after < len(t) && t[after] == '(' {
-				if end, dest, destAt, ok := inlineDest(t, after); ok {
-					kind := Inline
-					if image {
-						kind = Image
-					}
-					if dest != "" {
-						p.add(cleanDest(dest), kind, destAt)
-					}
-					p.consume(after, end)
-					// Keep scanning inside the link text: [![badge](img)](link) holds two links.
-					continue
-				}
-			}
-			if after < len(t) && t[after] == '[' {
-				if end := matchBracket(t, after); end >= 0 {
-					ref := t[after+1 : end]
-					if strings.TrimSpace(ref) == "" {
-						ref = label
-					}
-					p.reference(ref, start)
-					p.consume(after, end+1)
-					i = end
-					continue
-				}
-			}
-			// A shortcut reference [label] only counts when the label is defined; otherwise it
-			// is plain text, such as a task list's [x].
-			if def, ok := p.refs[normalizeLabel(label)]; ok && !strings.Contains(label, "[") {
-				p.add(def.dest, Reference, start)
-			}
+			p.bracket(t, i, skip)
 		}
 	}
 }
 
-func (p *parser) reference(label string, at int) {
-	if def, ok := p.refs[normalizeLabel(label)]; ok {
-		p.add(def.dest, Reference, at)
+// bracket reads what follows the '[' at i: an inline link or image, a full or collapsed
+// reference, or a shortcut reference.
+func (p *parser) bracket(t string, i int, skip map[int]int) {
+	image := i > 0 && t[i-1] == '!' && (i < 2 || t[i-2] != '\\')
+	start := i
+	if image {
+		start = i - 1
+	}
+	closeAt := matchBracket(t, i)
+	if closeAt < 0 {
 		return
+	}
+	label := t[i+1 : closeAt]
+	if strings.HasPrefix(label, "^") {
+		return // footnote
+	}
+	after := closeAt + 1
+	if after < len(t) && t[after] == '(' {
+		if end, dest, destAt, ok := inlineDest(t, after); ok {
+			kind := Inline
+			if image {
+				kind = Image
+			}
+			if dest != "" {
+				p.add(cleanDest(dest), kind, destAt)
+			}
+			p.consume(start, end)
+			skip[after] = end
+			return
+		}
+	}
+	if after < len(t) && t[after] == '[' {
+		if end := matchBracket(t, after); end >= 0 {
+			ref := t[after+1 : end]
+			if strings.TrimSpace(ref) == "" {
+				ref = label
+			}
+			p.reference(ref, start, t)
+			p.consume(start, end+1)
+			skip[after] = end + 1
+			return
+		}
+	}
+	// A shortcut reference [label] only counts when the label is defined; otherwise it is plain
+	// text, such as a task list's [x].
+	if dest, ok := p.refs[normalizeLabel(label)]; ok && !strings.Contains(label, "[") {
+		p.add(dest, Reference, start)
+		p.consume(start, closeAt+1)
+	}
+}
+
+func (p *parser) reference(label string, at int, t string) {
+	if dest, ok := p.refs[normalizeLabel(label)]; ok {
+		p.add(dest, Reference, at)
+		return
+	}
+	// matrix[0][1] or a[i][j] in prose is code that was not marked as code, not a reference.
+	if at > 0 {
+		if r, _ := utf8.DecodeLastRuneInString(t[:at]); r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return
+		}
 	}
 	p.add(label, Undefined, at)
 }
@@ -266,21 +274,20 @@ func inlineDest(t string, open int) (end int, dest string, destAt int, ok bool) 
 	} else {
 		depth := 0
 		j := i
+	scan:
 		for ; j < len(t); j++ {
-			c := t[j]
-			if c == '\\' && j+1 < len(t) {
-				j++
-				continue
-			}
-			if c == ' ' || c == '\t' || c == '\n' {
-				break
-			}
-			if c == '(' {
+			switch t[j] {
+			case '\\':
+				if j+1 < len(t) {
+					j++
+				}
+			case ' ', '\t', '\n':
+				break scan
+			case '(':
 				depth++
-			}
-			if c == ')' {
+			case ')':
 				if depth == 0 {
-					break
+					break scan
 				}
 				depth--
 			}
@@ -311,6 +318,7 @@ func inlineDest(t string, open int) (end int, dest string, destAt int, ok bool) 
 	return i + 1, dest, destAt, true
 }
 
+// skipSpace skips spaces, tabs and at most one newline.
 func skipSpace(t string, i int) int {
 	newlines := 0
 	for i < len(t) && (t[i] == ' ' || t[i] == '\t' || t[i] == '\n') {
@@ -339,25 +347,44 @@ func autolink(t string, at int) (end int, dest string, ok bool) {
 // Inline HTML
 
 var (
-	htmlTag  = regexp.MustCompile(`(?is)<(a|img|source|video|audio|iframe|link|script)\b[^>]*>`)
-	htmlAttr = regexp.MustCompile(`(?is)\s(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)')`)
-	// Groups: 1 is the attribute name, 2 and 3 the double- or single-quoted value.
-	anchorAttr = regexp.MustCompile(`(?is)<[a-z][a-z0-9]*\b[^>]*?\s(id|name)\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	// htmlTag matches an opening tag; group 1 is its name.
+	htmlTag = regexp.MustCompile(`<([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^<>]*)?/?>|</[a-zA-Z][a-zA-Z0-9-]*\s*>`)
+	// htmlAttr matches one attribute with a value; group 1 is its name and groups 2, 3 and 4
+	// the double-quoted, single-quoted or unquoted value.
+	htmlAttr = regexp.MustCompile(`\s([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>` + "`" + `]+))`)
 )
 
-func (p *parser) htmlAttrs() {
-	for _, tag := range htmlTag.FindAllStringIndex(p.text, -1) {
+// linkTags are the elements whose href or src attribute is a link worth checking.
+var linkTags = map[string]bool{
+	"a": true, "img": true, "source": true, "video": true, "audio": true, "iframe": true,
+	"link": true, "script": true, "embed": true, "track": true,
+}
+
+// htmlTags reads href and src from link elements and id and name from any element, which are
+// anchors. Every tag is consumed, so a URL in an attribute is not also read as a bare URL.
+func (p *parser) htmlTags(anchors map[string]bool) {
+	for _, tag := range htmlTag.FindAllStringSubmatchIndex(p.text, -1) {
+		p.consume(tag[0], tag[1])
+		if tag[2] < 0 {
+			continue // a closing tag
+		}
+		name := strings.ToLower(p.text[tag[2]:tag[3]])
 		body := p.text[tag[0]:tag[1]]
 		for _, a := range htmlAttr.FindAllStringSubmatchIndex(body, -1) {
 			from, to := a[4], a[5]
-			if from < 0 {
-				from, to = a[6], a[7]
+			for g := 6; from < 0 && g < len(a); g += 2 {
+				from, to = a[g], a[g+1]
 			}
-			if dest := strings.TrimSpace(body[from:to]); dest != "" {
-				p.add(cleanDest(dest), HTML, tag[0]+from)
+			value := strings.TrimSpace(html.UnescapeString(body[from:to]))
+			switch attr := strings.ToLower(body[a[2]:a[3]]); {
+			case (attr == "href" || attr == "src") && linkTags[name] && value != "":
+				p.add(cleanDest(body[from:to]), HTML, tag[0]+from)
+			case attr == "id" || (attr == "name" && name != "meta"):
+				if value != "" {
+					anchors[strings.ToLower(value)] = true
+				}
 			}
 		}
-		p.consume(tag[0], tag[1])
 	}
 }
 
@@ -367,18 +394,36 @@ func (p *parser) htmlAttrs() {
 var bareURL = regexp.MustCompile(`https?://[^\s<>"'` + "`" + `]+`)
 
 func (p *parser) bare() {
+	consumed := mergeSpans(p.consumed)
+	inside := func(at int) bool {
+		k := sort.Search(len(consumed), func(i int) bool { return consumed[i].to > at })
+		return k < len(consumed) && consumed[k].from <= at
+	}
 	for _, m := range bareURL.FindAllStringIndex(p.text, -1) {
-		if p.isConsumed(m[0]) {
-			continue
-		}
-		if m[0] > 0 && (p.text[m[0]-1] == '(' || p.text[m[0]-1] == '<') && p.isConsumed(m[0]-1) {
+		if inside(m[0]) {
 			continue
 		}
 		url := trimBare(p.text[m[0]:m[1]])
-		if strings.Count(url, "/") >= 2 && len(url) > len("https://") {
+		if len(url) > len("https://") && !strings.HasSuffix(url, "://") {
 			p.add(url, Bare, m[0])
 		}
 	}
+}
+
+// mergeSpans sorts spans and joins the ones that overlap, so a position can be looked up with
+// a binary search.
+func mergeSpans(in []span) []span {
+	s := append([]span(nil), in...)
+	sort.Slice(s, func(i, j int) bool { return s[i].from < s[j].from })
+	var out []span
+	for _, sp := range s {
+		if n := len(out); n > 0 && sp.from <= out[n-1].to {
+			out[n-1].to = max(out[n-1].to, sp.to)
+			continue
+		}
+		out = append(out, sp)
+	}
+	return out
 }
 
 // trimBare drops trailing punctuation the way GitHub does: "see https://x.dev/a." links x.dev/a,
@@ -403,23 +448,29 @@ func trimBare(u string) string {
 // ---------------------------------------------------------------------------------------------
 // Helpers
 
+// cleanDest removes backslash escapes and decodes entities, as CommonMark does for link
+// destinations.
 func cleanDest(d string) string {
-	d = strings.TrimSpace(d)
-	var b strings.Builder
-	for i := 0; i < len(d); i++ {
-		if d[i] == '\\' && i+1 < len(d) && strings.IndexByte("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", d[i+1]) >= 0 {
-			i++
-		}
-		b.WriteByte(d[i])
-	}
-	return html.UnescapeString(b.String())
+	return html.UnescapeString(unescape(strings.TrimSpace(d)))
 }
 
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
+// unescape removes the backslash from each backslash-escaped ASCII punctuation character.
+func unescape(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
 	}
-	return b
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) && isASCIIPunct(s[i+1]) {
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func isASCIIPunct(c byte) bool {
+	return strings.IndexByte("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", c) >= 0
 }
 
 func lineStarts(t string) []int {
@@ -430,20 +481,4 @@ func lineStarts(t string) []int {
 		}
 	}
 	return starts
-}
-
-func sortLinks(links []Link) {
-	// Insertion sort keeps equal positions in the order they were found, and lists are short.
-	for i := 1; i < len(links); i++ {
-		for j := i; j > 0 && before(links[j], links[j-1]); j-- {
-			links[j], links[j-1] = links[j-1], links[j]
-		}
-	}
-}
-
-func before(a, b Link) bool {
-	if a.Line != b.Line {
-		return a.Line < b.Line
-	}
-	return a.Col < b.Col
 }
