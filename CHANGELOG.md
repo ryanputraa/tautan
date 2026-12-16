@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to tautan are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-16
+
+The first release.
+
+### Checks
+
+- Links to files and folders, including links from the repository root like `/docs/guide.md`,
+  with every part of the path checked for letter case so links that only work on macOS and
+  Windows are caught.
+- Links to headings, in the same file or another one, with GitHub's slug rules: repeated
+  headings get `-1`, `-2` suffixes, and headings in block quotes, setext headings and `<h1>` to
+  `<h6>` elements count, as do `id` and `name` anchors in HTML and `#L10-L20` line links.
+- Reference links with no definition.
+- Web links: each URL once, `HEAD` first and `GET` when a server mishandles `HEAD`, with
+  per-host limits, `Retry-After` handling that pauses the whole host, retries and an optional
+  cache of working links.
+- A suggestion for most broken local links, such as `did you mean docs/api.md?` or
+  `did you mean #install?`.
+
+### Reading Markdown
+
+- Links in fenced and indented code, inline code, HTML comments and YAML or TOML front matter
+  are ignored, including code inside list items and block quotes.
+- Link titles, link text and image alt text are not mistaken for links.
+- Linear time on any input, so a hostile or generated file cannot stall a run.
+
+### Using it
+
+- Text, GitHub annotations, Markdown (for job summaries) and JSON output.
+- Exit status 0 when every link works, 1 when one is broken, 2 when the run itself fails or is
+  interrupted.
+- `.tautan.json` settings, validated when read, with flags that override them.
+- Links to `example.com`, `localhost`, private addresses and reserved names are skipped.
+- A GitHub Action that downloads the release binary for its version, and release binaries for
+  Linux, macOS and Windows on amd64 and arm64.
+
+[Unreleased]: https://github.com/ryanputraa/tautan/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ryanputraa/tautan/releases/tag/v0.1.0
