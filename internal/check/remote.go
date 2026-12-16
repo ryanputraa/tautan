@@ -40,29 +40,35 @@ type Remote struct {
 	// sleep is time.Sleep that stops early when ctx ends; tests replace it.
 	sleep func(ctx context.Context, d time.Duration) error
 
-	hostMu    sync.Mutex
-	hostSlots map[string]chan struct{}
+	initOnce sync.Once
+	slots    chan struct{} // one per request in flight, to any host
+	hostMu   sync.Mutex
+	hosts    map[string]*hostState
 }
 
-// CheckAll checks every URL once, at most Concurrency at a time, and returns the verdicts by
-// URL. done, when set, is called as each verdict arrives.
+// hostState limits the requests to one host.
+type hostState struct {
+	slots chan struct{} // one per request in flight to this host
+
+	mu    sync.Mutex
+	pause time.Time // no new request to this host before this time, after a 429 or 503
+}
+
+// CheckAll checks every URL once and returns the verdicts by URL. Requests wait for a free
+// slot for their host before they take one of the Concurrency slots, so many links to one slow
+// host don't hold up the others. done, when set, is called as each verdict arrives.
 func (r *Remote) CheckAll(ctx context.Context, urls []string, done func(string, Result)) map[string]Result {
 	results := make(map[string]Result, len(urls))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, max(1, r.Concurrency))
-
 	for _, u := range unique(urls) {
 		wg.Add(1)
 		go func(u string) {
 			defer wg.Done()
-			select {
-			case slots <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-			defer func() { <-slots }()
 			res := r.Check(ctx, u)
+			if ctx.Err() != nil && res.Status != OK {
+				return // interrupted: no verdict
+			}
 			mu.Lock()
 			results[u] = res
 			mu.Unlock()
@@ -89,26 +95,35 @@ func (r *Remote) Check(ctx context.Context, raw string) Result {
 	fragment := u.Fragment
 	u.Fragment = ""
 
-	release, err := r.acquireHost(ctx, u.Host)
-	if err != nil {
+	host := r.host(u.Host)
+	select {
+	case host.slots <- struct{}{}:
+	case <-ctx.Done():
 		return Result{Status: Skipped, Reason: "cancelled"}
 	}
-	defer release()
+	defer func() { <-host.slots }()
 
-	res := r.checkURL(ctx, u, fragment)
+	res := r.checkURL(ctx, host, u, fragment)
 	if r.Cache != nil && res.Status == OK {
 		r.Cache.Put(raw, res)
 	}
 	return res
 }
 
-func (r *Remote) checkURL(ctx context.Context, u *url.URL, fragment string) Result {
+func (r *Remote) checkURL(ctx context.Context, host *hostState, u *url.URL, fragment string) Result {
 	method := http.MethodHead
-	if fragment != "" && r.Anchors {
+	if fragment != "" && r.Anchors && checkableFragment(u, fragment) {
 		method = http.MethodGet
 	}
 	var last Result
+	waited := false // this request just waited as long as the host asked
 	for attempt := 0; attempt <= r.Retries; attempt++ {
+		if !waited {
+			if err := r.waitForHost(ctx, host); err != nil {
+				return Result{Status: Skipped, Reason: "cancelled"}
+			}
+		}
+		waited = false
 		resp, redirects, err := r.do(ctx, method, u)
 		if err != nil {
 			last = Result{Status: Broken, Reason: describeError(err)}
@@ -155,9 +170,15 @@ func (r *Remote) checkURL(ctx context.Context, u *url.URL, fragment string) Resu
 				last.Reason += fmt.Sprintf(" (asked to wait %s)", wait.Round(time.Second))
 				return last
 			}
-			if attempt == r.Retries || r.wait(ctx, wait) != nil {
+			if attempt == r.Retries {
 				return last
 			}
+			// Hold back every request to this host, not just this one.
+			host.pauseFor(wait)
+			if r.wait(ctx, wait) != nil {
+				return last
+			}
+			waited = true
 			continue
 		}
 		return r.verdict(resp, u, fragment, redirects)
@@ -192,7 +213,8 @@ func (r *Remote) verdict(resp *http.Response, u *url.URL, fragment string, redir
 		res.Reason = "moved permanently, update the link"
 	}
 
-	if fragment != "" && r.Anchors && resp.Request.Method == http.MethodGet && isHTML(resp) {
+	if fragment != "" && r.Anchors && resp.Request.Method == http.MethodGet && isHTML(resp) &&
+		checkableFragment(u, fragment) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
 		if !hasAnchor(body, fragment) {
 			// Some pages build their headings with JavaScript, so this is not proof of a break.
@@ -203,11 +225,20 @@ func (r *Remote) verdict(resp *http.Response, u *url.URL, fragment string, redir
 	return res
 }
 
+// do sends one request once a slot is free. The slot is held until the response body is
+// closed, and the timeout starts only once the request has its slot.
 func (r *Remote) do(ctx context.Context, method string, u *url.URL) (*http.Response, []int, error) {
+	r.init()
+	select {
+	case r.slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
 	ctx, cancel := context.WithTimeout(ctx, r.timeout())
+	release := func() { cancel(); <-r.slots }
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
-		cancel()
+		release()
 		return nil, nil, err
 	}
 	ua := r.UserAgent
@@ -234,10 +265,10 @@ func (r *Remote) do(ctx context.Context, method string, u *url.URL) (*http.Respo
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		cancel()
+		release()
 		return nil, redirects, err
 	}
-	resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+	resp.Body = &releaseOnClose{ReadCloser: resp.Body, release: release}
 	return resp, redirects, nil
 }
 
@@ -247,34 +278,55 @@ func (r *Remote) addHeaders(req *http.Request) {
 	}
 }
 
-type cancelOnClose struct {
+// releaseOnClose ends a request's context and frees its slot once its body is closed.
+type releaseOnClose struct {
 	io.ReadCloser
-	cancel context.CancelFunc
+	once    sync.Once
+	release func()
 }
 
-func (c *cancelOnClose) Close() error {
+func (c *releaseOnClose) Close() error {
 	err := c.ReadCloser.Close()
-	c.cancel()
+	c.once.Do(c.release)
 	return err
 }
 
-func (r *Remote) acquireHost(ctx context.Context, host string) (func(), error) {
+func (r *Remote) init() {
+	r.initOnce.Do(func() {
+		r.slots = make(chan struct{}, max(1, r.Concurrency))
+		r.hosts = map[string]*hostState{}
+	})
+}
+
+func (r *Remote) host(name string) *hostState {
+	r.init()
 	r.hostMu.Lock()
-	if r.hostSlots == nil {
-		r.hostSlots = map[string]chan struct{}{}
-	}
-	slots, ok := r.hostSlots[host]
+	defer r.hostMu.Unlock()
+	h, ok := r.hosts[name]
 	if !ok {
-		slots = make(chan struct{}, max(1, r.PerHost))
-		r.hostSlots[host] = slots
+		h = &hostState{slots: make(chan struct{}, max(1, r.PerHost))}
+		r.hosts[name] = h
 	}
-	r.hostMu.Unlock()
-	select {
-	case slots <- struct{}{}:
-		return func() { <-slots }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	return h
+}
+
+func (h *hostState) pauseFor(d time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if until := time.Now().Add(d); until.After(h.pause) {
+		h.pause = until
 	}
+}
+
+// waitForHost waits while the host has asked for a pause.
+func (r *Remote) waitForHost(ctx context.Context, h *hostState) error {
+	h.mu.Lock()
+	d := time.Until(h.pause)
+	h.mu.Unlock()
+	if d <= 0 {
+		return ctx.Err()
+	}
+	return r.wait(ctx, d)
 }
 
 func (r *Remote) wait(ctx context.Context, d time.Duration) error {
@@ -396,6 +448,22 @@ func hasAnchor(body []byte, fragment string) bool {
 	}
 	return false
 }
+
+// checkableFragment reports whether a fragment names an element that could be found in the
+// page's HTML. GitHub's line fragments (#L10) and single-page-app routes (#/path, #!/path) are
+// handled by scripts, and text fragments (#:~:text=) are not elements at all.
+func checkableFragment(u *url.URL, fragment string) bool {
+	if strings.HasPrefix(fragment, "/") || strings.HasPrefix(fragment, "!") || strings.HasPrefix(fragment, ":~:") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if (host == "github.com" || host == "gitlab.com" || host == "bitbucket.org") && lineFragment.MatchString(fragment) {
+		return false
+	}
+	return true
+}
+
+var lineFragment = regexp.MustCompile(`^L\d+`)
 
 func unique(in []string) []string {
 	seen := make(map[string]bool, len(in))

@@ -3,6 +3,7 @@ package check
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -238,5 +239,136 @@ func TestCache(t *testing.T) {
 	again.now = func() time.Time { return now.Add(2 * time.Hour) }
 	if _, ok := again.Get(srv.URL + "/good"); ok {
 		t.Fatal("expired entry returned")
+	}
+}
+
+// anyHost sends requests for every host name to one test server.
+func anyHost(srv *httptest.Server) http.RoundTripper {
+	addr := srv.Listener.Addr().String()
+	return &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}}
+}
+
+func TestRetryAfterPausesTheWholeHost(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/a" && calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "3")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	}))
+	defer srv.Close()
+
+	r := newRemote()
+	var mu sync.Mutex
+	var waits []time.Duration
+	r.sleep = func(ctx context.Context, d time.Duration) error {
+		mu.Lock()
+		waits = append(waits, d)
+		mu.Unlock()
+		return nil
+	}
+	if got := r.Check(context.Background(), srv.URL+"/a"); got.Status != OK {
+		t.Fatalf("a: %+v", got)
+	}
+	// The fake sleep returned at once, so the host's pause is still running: /b must wait too.
+	if got := r.Check(context.Background(), srv.URL+"/b"); got.Status != OK {
+		t.Fatalf("b: %+v", got)
+	}
+	if len(waits) != 2 || waits[0] != 3*time.Second || waits[1] <= 2*time.Second || waits[1] > 3*time.Second {
+		t.Fatalf("waits = %v", waits)
+	}
+}
+
+func TestOneSlowHostDoesNotHoldUpOthers(t *testing.T) {
+	var inFlight, peak atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+		}
+		if r.Host == "slow.example.org" {
+			time.Sleep(40 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+
+	r := newRemote()
+	r.Transport = anyHost(srv)
+	r.Concurrency, r.PerHost = 2, 1
+	var urls []string
+	for i := range 5 {
+		urls = append(urls, fmt.Sprintf("http://slow.example.org/%d", i))
+	}
+	urls = append(urls, "http://fast.example.org/")
+	var mu sync.Mutex
+	var order []string
+	r.CheckAll(context.Background(), urls, func(u string, _ Result) {
+		mu.Lock()
+		order = append(order, u)
+		mu.Unlock()
+	})
+	if len(order) != 6 {
+		t.Fatalf("order = %v", order)
+	}
+	if i := indexOf(order, "http://fast.example.org/"); i > 1 {
+		t.Fatalf("the fast host waited behind the slow one: %v", order)
+	}
+	if peak.Load() > 2 {
+		t.Fatalf("peak = %d requests in flight, want <= 2", peak.Load())
+	}
+}
+
+func indexOf(list []string, s string) int {
+	for i, v := range list {
+		if v == s {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestFragmentsThatScriptsHandle(t *testing.T) {
+	var methods []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		methods = append(methods, r.Method)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, "<p>rendered by scripts</p>")
+	}))
+	defer srv.Close()
+
+	r := newRemote()
+	r.Transport = anyHost(srv)
+	r.Anchors = true
+	for _, u := range []string{
+		"http://github.com/o/r/blob/main/x.go#L10-L20",
+		"http://app.example.org/#/settings",
+		"http://app.example.org/#!/old-style",
+		"http://docs.example.org/page#:~:text=hello",
+	} {
+		if got := r.Check(context.Background(), u); got.Status != OK {
+			t.Errorf("%s: %+v", u, got)
+		}
+	}
+	if got := r.Check(context.Background(), "http://docs.example.org/page#real"); got.Status != Warning {
+		t.Errorf("real fragment: %+v", got)
+	}
+	if strings.Join(methods, " ") != "HEAD HEAD HEAD HEAD GET" {
+		t.Errorf("methods = %v", methods)
+	}
+}
+
+func TestCancelledRunHasNoVerdicts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := newRemote()
+	if got := r.CheckAll(ctx, []string{srv.URL + "/a", srv.URL + "/b"}, nil); len(got) != 0 {
+		t.Fatalf("results = %v", got)
 	}
 }
