@@ -66,5 +66,9 @@ runs:
       shell: bash
       env:
         ARGS: ${{ inputs.args }}
-      # ARGS is split on spaces on purpose, so several flags can be passed in one input.
-      run: ferret $ARGS
+      # ARGS is split on spaces on purpose, so several flags can be passed in one input. Globbing
+      # is off so a pattern like docs/archive/** reaches Ferret as written, not as the files it
+      # matches.
+      run: |
+        set -f
+        ferret $ARGS

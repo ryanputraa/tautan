@@ -23,6 +23,9 @@ All notable changes to Ferret are listed here. The format follows
   destinations that never close, is read in linear time again instead of quadratic time.
 - An unknown `-format` is reported before any link is checked, instead of after every web
   link has been requested.
+- The action passes patterns in `args`, like `-exclude docs/archive/**`, to Ferret as written.
+  The shell used to expand them into the files they matched, so all but the first of those
+  files were checked as if named on the command line.
 
 ## [0.1.0] - 2026-12-16
 
