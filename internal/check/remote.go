@@ -137,7 +137,7 @@ func (r *Remote) checkURL(ctx context.Context, host *hostState, u *url.URL, frag
 		}
 
 		code := resp.StatusCode
-		if code == http.StatusTooManyRequests || code == http.StatusServiceUnavailable {
+		if (code == http.StatusTooManyRequests || code == http.StatusServiceUnavailable) && !r.accepted(code) {
 			wait, ok := retryAfter(resp.Header.Get("Retry-After"), time.Now())
 			drain(resp)
 			last = Result{Status: Warning, Code: code, Reason: statusText(code)}

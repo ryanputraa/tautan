@@ -30,6 +30,8 @@ All notable changes to Ferret are listed here. The format follows
   share that host's request limit and `Retry-After` pause instead of each getting their own.
 - A directory named on the command line that is a symbolic link is checked. It used to be
   skipped, so the run passed with no files checked.
+- `accept` works for `429` and `503`, as in the settings example: those were retried and
+  reported whatever `accept` said.
 
 ## [0.1.0] - 2026-12-16
 

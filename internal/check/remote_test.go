@@ -459,3 +459,31 @@ func TestHostLimitIgnoresLetterCase(t *testing.T) {
 		t.Fatalf("peak concurrency to one host = %d, want 1", peak.Load())
 	}
 }
+
+// accept covers 429 and 503 too, as in the README's example settings: an accepted status is
+// working at once, not retried and then reported.
+func TestAcceptedRateLimitIsWorking(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/busy" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	r := newRemote()
+	r.Accept = []int{429, 503}
+	for _, path := range []string{"/limited", "/busy"} {
+		calls.Store(0)
+		if got := r.Check(context.Background(), srv.URL+path); got.Status != OK {
+			t.Errorf("%s: got %+v", path, got)
+		}
+		if calls.Load() != 1 {
+			t.Errorf("%s: %d requests, want 1", path, calls.Load())
+		}
+	}
+}
