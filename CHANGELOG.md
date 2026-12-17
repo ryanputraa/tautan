@@ -32,6 +32,8 @@ All notable changes to Ferret are listed here. The format follows
   skipped, so the run passed with no files checked.
 - `accept` works for `429` and `503`, as in the settings example: those were retried and
   reported whatever `accept` said.
+- Links to different `#fragments` of one web page are one request unless `-remote-anchors` is
+  on, instead of one request for each fragment.
 
 ## [0.1.0] - 2026-12-16
 

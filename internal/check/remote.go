@@ -58,24 +58,39 @@ type hostState struct {
 // slot for their host before they take one of the Concurrency slots, so many links to one slow
 // host don't hold up the others. done, when set, is called as each verdict arrives.
 func (r *Remote) CheckAll(ctx context.Context, urls []string, done func(string, Result)) map[string]Result {
+	// Unless fragments are checked, links to different parts of one page share one request.
+	same := map[string][]string{}
+	var keys []string
+	for _, u := range unique(urls) {
+		key := u
+		if !r.Anchors {
+			key, _, _ = strings.Cut(u, "#")
+		}
+		if _, ok := same[key]; !ok {
+			keys = append(keys, key)
+		}
+		same[key] = append(same[key], u)
+	}
 	results := make(map[string]Result, len(urls))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for _, u := range unique(urls) {
+	for _, key := range keys {
 		wg.Add(1)
-		go func(u string) {
+		go func(key string) {
 			defer wg.Done()
-			res := r.Check(ctx, u)
+			res := r.Check(ctx, key)
 			if ctx.Err() != nil && res.Status != OK {
 				return // interrupted: no verdict
 			}
-			mu.Lock()
-			results[u] = res
-			mu.Unlock()
-			if done != nil {
-				done(u, res)
+			for _, u := range same[key] {
+				mu.Lock()
+				results[u] = res
+				mu.Unlock()
+				if done != nil {
+					done(u, res)
+				}
 			}
-		}(u)
+		}(key)
 	}
 	wg.Wait()
 	return results

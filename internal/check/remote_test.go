@@ -487,3 +487,24 @@ func TestAcceptedRateLimitIsWorking(t *testing.T) {
 		}
 	}
 }
+
+// Without remote anchors, links to different parts of one page are one request: the fragment
+// never reaches the server, so asking again would only add load.
+func TestFragmentsOfOnePageAreOneRequest(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
+	defer srv.Close()
+
+	r := newRemote()
+	urls := []string{srv.URL + "/page#install", srv.URL + "/page#usage", srv.URL + "/page"}
+	var done atomic.Int32
+	results := r.CheckAll(context.Background(), urls, func(string, Result) { done.Add(1) })
+	for _, u := range urls {
+		if results[u].Status != OK {
+			t.Errorf("%s: %+v", u, results[u])
+		}
+	}
+	if calls.Load() != 1 || done.Load() != 3 {
+		t.Fatalf("%d requests and %d verdicts, want 1 and 3", calls.Load(), done.Load())
+	}
+}
