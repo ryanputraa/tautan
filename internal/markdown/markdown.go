@@ -76,6 +76,7 @@ type parser struct {
 	lines    []int
 	refs     map[string]string // normalized label to destination
 	brackets brackets
+	dests    *destScanner
 	cursor   struct{ line, at, col int } // the last position reported
 	links    []Link
 	consumed []span // byte ranges already read as a link or tag, so the bare-URL pass skips them
@@ -170,6 +171,7 @@ func normalizeLabel(s string) string {
 func (p *parser) inline() {
 	t := p.text
 	p.brackets = pairBrackets(t)
+	p.dests = newDestScanner(t)
 	// skip maps the start of a link's "(dest)" or "[label]" part to its end, so the loop reads
 	// link text, where images can nest, but never a destination or title.
 	skip := map[int]int{}
@@ -215,7 +217,7 @@ func (p *parser) bracket(t string, i int, skip map[int]int) {
 	}
 	after := closeAt + 1
 	if after < len(t) && t[after] == '(' {
-		if end, dest, destAt, ok := inlineDest(t, after); ok {
+		if end, dest, destAt, ok := p.dests.inlineDest(after); ok {
 			kind := Inline
 			if image {
 				kind = Image
@@ -307,39 +309,34 @@ func lineAt(t string, start int) string {
 	return t[start : start+end]
 }
 
+// destScanner reads the destinations and titles of inline links in one text. It remembers
+// what it has scanned, so a long line of links that never close is still read in linear time
+// instead of being scanned again from every '('.
+type destScanner struct {
+	t     string
+	ends  map[int]int      // where a destination without angle brackets that starts here ends
+	stops map[string][]int // offsets of the bytes that can end a title or an angle destination
+}
+
+func newDestScanner(t string) *destScanner {
+	return &destScanner{t: t, ends: map[int]int{}, stops: map[string][]int{}}
+}
+
 // inlineDest parses "(dest "title")" starting at the '(' and returns the index just past ')'.
-func inlineDest(t string, open int) (end int, dest string, destAt int, ok bool) {
+func (d *destScanner) inlineDest(open int) (end int, dest string, destAt int, ok bool) {
+	t := d.t
 	i := skipSpace(t, open+1)
 	destAt = i
 	if i < len(t) && t[i] == '<' {
-		closeAt := strings.IndexAny(t[i+1:], ">\n")
-		if closeAt < 0 || t[i+1+closeAt] != '>' {
+		closeAt := d.next(">\n", false, i+1)
+		if closeAt < 0 || t[closeAt] != '>' {
 			return 0, "", 0, false
 		}
-		dest = t[i+1 : i+1+closeAt]
+		dest = t[i+1 : closeAt]
 		destAt = i + 1
-		i = i + 2 + closeAt
+		i = closeAt + 1
 	} else {
-		depth := 0
-		j := i
-	scan:
-		for ; j < len(t); j++ {
-			switch t[j] {
-			case '\\':
-				if j+1 < len(t) {
-					j++
-				}
-			case ' ', '\t', '\n':
-				break scan
-			case '(':
-				depth++
-			case ')':
-				if depth == 0 {
-					break scan
-				}
-				depth--
-			}
-		}
+		j := d.destEnd(i)
 		dest = t[i:j]
 		i = j
 	}
@@ -349,13 +346,8 @@ func inlineDest(t string, open int) (end int, dest string, destAt int, ok bool) 
 		if closer == '(' {
 			closer = ')'
 		}
-		k := i + 1
-		for ; k < len(t) && t[k] != closer; k++ {
-			if t[k] == '\\' {
-				k++
-			}
-		}
-		if k >= len(t) {
+		k := d.next(string(closer), true, i+1)
+		if k < 0 {
 			return 0, "", 0, false
 		}
 		i = skipSpace(t, k+1)
@@ -364,6 +356,83 @@ func inlineDest(t string, open int) (end int, dest string, destAt int, ok bool) 
 		return 0, "", 0, false
 	}
 	return i + 1, dest, destAt, true
+}
+
+// destEnd returns where a destination without angle brackets that starts at i ends: at the
+// first space, tab or newline, or at a ')' that closes no '(' after i. A '(' starts a nested
+// scan, which is remembered by where it starts, so no part of the text is scanned twice.
+func (d *destScanner) destEnd(i int) int {
+	if e, ok := d.ends[i]; ok {
+		return e
+	}
+	t := d.t
+	var outer []int // the starts of the scans that a '(' interrupted, innermost last
+	start, j := i, i
+	for {
+		nested := false
+	scan:
+		for j < len(t) {
+			switch t[j] {
+			case '\\':
+				j = min(j+2, len(t))
+			case ' ', '\t', '\n', ')':
+				break scan
+			case '(':
+				if e, ok := d.ends[j+1]; ok {
+					if e < len(t) && t[e] == ')' {
+						j = e + 1
+						continue
+					}
+					j = e
+					break scan
+				}
+				outer = append(outer, start)
+				start, j = j+1, j+1
+				nested = true
+				break scan
+			default:
+				j++
+			}
+		}
+		if nested {
+			continue
+		}
+		d.ends[start] = j
+		if len(outer) == 0 {
+			return j
+		}
+		start, outer = outer[len(outer)-1], outer[:len(outer)-1]
+		if j < len(t) && t[j] == ')' {
+			j++ // the nested '(' is closed, so the scan around it goes on
+		}
+	}
+}
+
+// next returns the first offset at or after from that holds one of the bytes in set, or -1.
+// With escapes, a byte escaped with a backslash does not count. The offsets of each set are
+// found in one pass, the first time the set is asked for.
+func (d *destScanner) next(set string, escapes bool, from int) int {
+	key := set
+	if escapes {
+		key = "\\" + set
+	}
+	stops, ok := d.stops[key]
+	if !ok {
+		stops = []int{}
+		for k := 0; k < len(d.t); k++ {
+			switch {
+			case escapes && d.t[k] == '\\':
+				k++
+			case strings.IndexByte(set, d.t[k]) >= 0:
+				stops = append(stops, k)
+			}
+		}
+		d.stops[key] = stops
+	}
+	if k := sort.SearchInts(stops, from); k < len(stops) {
+		return stops[k]
+	}
+	return -1
 }
 
 // skipSpace skips spaces, tabs and at most one newline.

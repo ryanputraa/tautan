@@ -405,17 +405,21 @@ func TestPathologicalInputsAreFast(t *testing.T) {
 		t.Skip("slow under -short")
 	}
 	cases := map[string]string{
-		"unclosed brackets":         strings.Repeat("[a ", 30000),
-		"closers before openers":    strings.Repeat("]", 50000) + strings.Repeat("[", 50000),
-		"brackets in a heading":     "# " + strings.Repeat("[a ", 30000),
-		"many links on one line":    strings.Repeat("[a](b) ", 30000),
-		"many definitions":          strings.Repeat("[a]: b\n", 30000) + strings.Repeat("[a] ", 30000),
-		"unclosed heading elements": strings.Repeat("<h1>", 30000),
-		"unclosed angle brackets":   strings.Repeat("<a", 30000),
-		"angle brackets in heading": "# " + strings.Repeat("<a", 30000),
-		"entities in a heading":     "# " + strings.Repeat("&amp", 30000),
-		"backtick runs":             strings.Repeat("`` x ` y ", 15000),
-		"underscores in a heading":  "# " + strings.Repeat("_a_ ", 30000),
+		"unclosed brackets":          strings.Repeat("[a ", 30000),
+		"closers before openers":     strings.Repeat("]", 50000) + strings.Repeat("[", 50000),
+		"brackets in a heading":      "# " + strings.Repeat("[a ", 30000),
+		"many links on one line":     strings.Repeat("[a](b) ", 30000),
+		"many definitions":           strings.Repeat("[a]: b\n", 30000) + strings.Repeat("[a] ", 30000),
+		"unclosed heading elements":  strings.Repeat("<h1>", 30000),
+		"unclosed angle brackets":    strings.Repeat("<a", 30000),
+		"angle brackets in heading":  "# " + strings.Repeat("<a", 30000),
+		"entities in a heading":      "# " + strings.Repeat("&amp", 30000),
+		"backtick runs":              strings.Repeat("`` x ` y ", 15000),
+		"underscores in a heading":   "# " + strings.Repeat("_a_ ", 30000),
+		"unclosed destinations":      strings.Repeat("[a](b", 30000),
+		"unclosed angle destination": strings.Repeat("[a](<", 50000),
+		"unclosed titles":            strings.Repeat("[a](b (", 50000),
+		"unclosed links in heading":  "# " + strings.Repeat("[a](b", 30000),
 	}
 	for name, src := range cases {
 		start := time.Now()

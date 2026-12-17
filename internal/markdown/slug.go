@@ -200,6 +200,7 @@ func (s slugger) slug(text string) string {
 func headingText(s string, alt bool) string {
 	var t richText
 	pairs := pairBrackets(s)
+	dests := newDestScanner(s)
 	gt := -1 // the next '>' at or after i, found once and reused
 	for i := 0; i < len(s); {
 		c := s[i]
@@ -250,7 +251,7 @@ func headingText(s string, alt bool) string {
 				i++
 			}
 		case c == '[' || (c == '!' && i+1 < len(s) && s[i+1] == '['):
-			if inner, end, image, ok := linkAt(s, i, pairs); ok {
+			if inner, end, image, ok := linkAt(s, i, pairs, dests); ok {
 				if !image || alt {
 					t.add(headingText(inner, alt), true)
 				}
@@ -270,7 +271,7 @@ func headingText(s string, alt bool) string {
 
 // linkAt reads a link or image at i: "[text](dest)", "[text][label]" or "[text][]". It returns
 // the link text and the index just past the link.
-func linkAt(s string, i int, pairs brackets) (inner string, end int, image, ok bool) {
+func linkAt(s string, i int, pairs brackets, dests *destScanner) (inner string, end int, image, ok bool) {
 	open := i
 	if s[i] == '!' {
 		open, image = i+1, true
@@ -282,7 +283,7 @@ func linkAt(s string, i int, pairs brackets) (inner string, end int, image, ok b
 	inner = s[open+1 : closeAt]
 	switch s[closeAt+1] {
 	case '(':
-		if e, _, _, ok := inlineDest(s, closeAt+1); ok {
+		if e, _, _, ok := dests.inlineDest(closeAt + 1); ok {
 			return inner, e, image, true
 		}
 	case '[':

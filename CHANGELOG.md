@@ -19,6 +19,8 @@ All notable changes to Ferret are listed here. The format follows
   Go's HTTP client only drops `Authorization` and cookies on such a redirect, so a token in a
   header like `PRIVATE-TOKEN` followed the redirect. Host names in `headers` now match in any
   letter case.
+- A long line of inline links that never close, like `[a](b[a](b...`, or of titles or `<...>`
+  destinations that never close, is read in linear time again instead of quadratic time.
 
 ## [0.1.0] - 2026-12-16
 
