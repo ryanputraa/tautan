@@ -26,6 +26,8 @@ All notable changes to Ferret are listed here. The format follows
 - The action passes patterns in `args`, like `-exclude docs/archive/**`, to Ferret as written.
   The shell used to expand them into the files they matched, so all but the first of those
   files were checked as if named on the command line.
+- Links to one host written in different letter case, like `Docs.Site.dev` and `docs.site.dev`,
+  share that host's request limit and `Retry-After` pause instead of each getting their own.
 
 ## [0.1.0] - 2026-12-16
 

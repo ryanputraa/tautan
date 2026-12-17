@@ -418,3 +418,44 @@ func TestHeadersStayWithTheirHost(t *testing.T) {
 		t.Fatalf("the host's own request got %q", seen["back"])
 	}
 }
+
+// Host names are not case-sensitive, so links to Docs.Site.dev and docs.site.dev share the
+// per-host limit and any pause the host asks for.
+func TestHostLimitIgnoresLetterCase(t *testing.T) {
+	var inFlight, peak atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := inFlight.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		inFlight.Add(-1)
+	}))
+	defer srv.Close()
+	addr := srv.Listener.Addr().String()
+
+	r := newRemote()
+	r.PerHost = 1
+	r.Transport = &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}}
+	var urls []string
+	for i := range 6 {
+		host := "docs.site.dev"
+		if i%2 == 1 {
+			host = "Docs.Site.DEV"
+		}
+		urls = append(urls, fmt.Sprintf("http://%s/p%d", host, i))
+	}
+	for u, res := range r.CheckAll(context.Background(), urls, nil) {
+		if res.Status != OK {
+			t.Fatalf("%s: %+v", u, res)
+		}
+	}
+	if peak.Load() > 1 {
+		t.Fatalf("peak concurrency to one host = %d, want 1", peak.Load())
+	}
+}

@@ -95,7 +95,7 @@ func (r *Remote) Check(ctx context.Context, raw string) Result {
 	fragment := u.Fragment
 	u.Fragment = ""
 
-	host := r.host(u.Host)
+	host := r.host(strings.ToLower(u.Host)) // host names are not case-sensitive
 	select {
 	case host.slots <- struct{}{}:
 	case <-ctx.Done():
