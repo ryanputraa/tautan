@@ -62,7 +62,7 @@ Each line gives the line and column of the link, the link as written, and what i
 | A path whose letter case differs from the file on disk | `wrong letter case (did you mean docs/api.md?)` | broken |
 | A heading that does not exist | `no heading or anchor #instal in docs/guide.md (did you mean docs/guide.md#install?)` | broken |
 | A reference link with no definition | `no definition for reference [faq]` | broken |
-| A web page that is gone | `404 Not Found`; also `410` and other 4xx, 5xx after retries, an unknown host, a refused connection or a timeout | broken |
+| A web page that is gone | `404 Not Found`; also `410` and other 4xx and 5xx, an unknown host, a refused connection or a timeout, with a `503` and network errors retried first | broken |
 | A web page behind a login or a bot wall | `401` or `403` | warning |
 | A host still rate limiting after every retry | `429` | warning |
 | A page that moved permanently, with `-warn-redirects` | `moved permanently, update the link → NEW-URL` | warning |
