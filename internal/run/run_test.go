@@ -313,3 +313,23 @@ func TestUnknownFormatFailsBeforeChecking(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A directory named on the command line is read even when it is a symbolic link, rather than
+// passing with no files checked.
+func TestNamedDirectoryCanBeASymlink(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "shared/guide.md", "[dead](dead.md)\n")
+	if err := os.Symlink(filepath.Join(root, "shared"), filepath.Join(root, "docs")); err != nil {
+		t.Skip("cannot make a symbolic link here:", err)
+	}
+	t.Chdir(root)
+	var out bytes.Buffer
+	o := Options{Paths: []string{"docs"}, Offline: true, Stdout: &out}
+	code, err := Run(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != ExitBroken || !strings.Contains(out.String(), "docs/guide.md") {
+		t.Fatalf("exit %d:\n%s", code, out.String())
+	}
+}

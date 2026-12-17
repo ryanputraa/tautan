@@ -28,6 +28,8 @@ All notable changes to Ferret are listed here. The format follows
   files were checked as if named on the command line.
 - Links to one host written in different letter case, like `Docs.Site.dev` and `docs.site.dev`,
   share that host's request limit and `Retry-After` pause instead of each getting their own.
+- A directory named on the command line that is a symbolic link is checked. It used to be
+  skipped, so the run passed with no files checked.
 
 ## [0.1.0] - 2026-12-16
 

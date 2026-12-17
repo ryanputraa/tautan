@@ -375,12 +375,18 @@ func collect(paths []string, root string, excludes []config.Glob) ([]string, err
 			add(filepath.Clean(p), true)
 			continue
 		}
-		err = filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
+		dir := p
+		if l, err := os.Lstat(p); err == nil && l.Mode()&fs.ModeSymlink != 0 {
+			// WalkDir does not follow a link, even the one it starts at; a trailing
+			// separator makes it read the directory the link points to.
+			dir = p + string(filepath.Separator)
+		}
+		err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if d.IsDir() {
-				if path != p && (skipDirs[d.Name()] || excluded(path)) {
+				if path != dir && (skipDirs[d.Name()] || excluded(path)) {
 					return filepath.SkipDir
 				}
 				return nil
