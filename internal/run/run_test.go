@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ryanputraa/ferret/internal/config"
@@ -287,3 +289,27 @@ func TestNamedFilesAreCheckedEvenIfExcluded(t *testing.T) {
 		t.Fatalf("a file named on the command line was excluded:\n%s", out.String())
 	}
 }
+
+// An unknown format is a usage error found before any link is checked, so a typo in a CI
+// workflow does not cost a full run of web requests first.
+func TestUnknownFormatFailsBeforeChecking(t *testing.T) {
+	root := fixture(t)
+	o, out := options(t, root)
+	o.Format = "jsno"
+	var requests atomic.Int32
+	o.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		requests.Add(1)
+		return nil, errors.New("no network in this test")
+	})
+	code, err := Run(context.Background(), o)
+	if code != ExitUsage || err == nil || !strings.Contains(err.Error(), `unknown format "jsno"`) {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if requests.Load() != 0 || out.Len() != 0 {
+		t.Fatalf("%d web requests and output %q before the format was rejected", requests.Load(), out.String())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

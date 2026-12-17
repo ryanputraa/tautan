@@ -21,6 +21,8 @@ All notable changes to Ferret are listed here. The format follows
   letter case.
 - A long line of inline links that never close, like `[a](b[a](b...`, or of titles or `<...>`
   destinations that never close, is read in linear time again instead of quadratic time.
+- An unknown `-format` is reported before any link is checked, instead of after every web
+  link has been requested.
 
 ## [0.1.0] - 2026-12-16
 

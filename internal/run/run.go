@@ -62,6 +62,11 @@ var markdownExt = map[string]bool{".md": true, ".markdown": true, ".mdx": true}
 // Run checks every Markdown file under the paths and writes a report. It returns an exit code
 // and an error only for problems with the run itself, such as a missing path.
 func Run(ctx context.Context, o Options) (int, error) {
+	switch o.Format {
+	case "", "text", "github", "markdown", "json":
+	default:
+		return ExitUsage, fmt.Errorf("unknown format %q (use text, github, markdown or json)", o.Format)
+	}
 	c := o.Config
 	root := c.Root
 	if root == "" {
@@ -190,8 +195,6 @@ func Run(ctx context.Context, o Options) (int, error) {
 		if err := report.JSON(o.Stdout, findings, summary, o.All); err != nil {
 			return ExitUsage, err
 		}
-	default:
-		return ExitUsage, fmt.Errorf("unknown format %q (use text, github, markdown or json)", o.Format)
 	}
 
 	if o.SummaryFile != "" {
