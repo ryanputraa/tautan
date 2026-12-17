@@ -1,4 +1,4 @@
-// Package config reads .tautan.json, the optional settings file at the repository root.
+// Package config reads .ferret.json, the optional settings file at the repository root.
 package config
 
 import (
@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// FileName is the settings file tautan looks for in the working directory.
-const FileName = ".tautan.json"
+// FileName is the settings file ferret looks for in the working directory.
+const FileName = ".ferret.json"
 
 // Config holds every setting. Zero values mean "use the default".
 type Config struct {

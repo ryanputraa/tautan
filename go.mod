@@ -1,3 +1,3 @@
-module github.com/ryanputraa/tautan
+module github.com/ryanputraa/ferret
 
 go 1.24

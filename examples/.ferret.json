@@ -12,6 +12,6 @@
   },
   "accept": [429],
   "warnRedirects": true,
-  "cache": ".cache/tautan.json",
+  "cache": ".cache/ferret.json",
   "cacheTTL": "24h"
 }

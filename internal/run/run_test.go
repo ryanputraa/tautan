@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ryanputraa/tautan/internal/config"
-	"github.com/ryanputraa/tautan/internal/markdown"
+	"github.com/ryanputraa/ferret/internal/config"
+	"github.com/ryanputraa/ferret/internal/markdown"
 )
 
 func write(t *testing.T, root, rel, body string) {

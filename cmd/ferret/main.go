@@ -1,4 +1,4 @@
-// Command tautan checks the links in Markdown files: links to other files, to headings, and
+// Command ferret checks the links in Markdown files: links to other files, to headings, and
 // to web pages.
 package main
 
@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ryanputraa/tautan/internal/config"
-	"github.com/ryanputraa/tautan/internal/run"
+	"github.com/ryanputraa/ferret/internal/config"
+	"github.com/ryanputraa/ferret/internal/run"
 )
 
 // version is set at build time with -ldflags "-X main.version=v0.1.0"; go install fills it in
@@ -33,14 +33,14 @@ func init() {
 	}
 }
 
-const usage = `tautan checks the links in your Markdown: files, headings and web pages.
+const usage = `ferret checks the links in your Markdown: files, headings and web pages.
 
 Usage:
-  tautan [flags] [path ...]
+  ferret [flags] [path ...]
 
 Paths are files or directories; the default is the current directory. Directories are
 searched for .md, .markdown and .mdx files, skipping .git, node_modules, vendor and other
-dependency folders. Settings are read from .tautan.json in the current directory if it
+dependency folders. Settings are read from .ferret.json in the current directory if it
 exists, and flags override them. Flags may come before or after the paths.
 
 What to check:
@@ -52,7 +52,7 @@ What to check:
   -exclude GLOB        don't scan files that match GLOB, like docs/archive/** (repeatable)
   -accept CODE         count HTTP status CODE as working, like 403 (repeatable)
   -root DIR            resolve links that start with "/" from DIR (default .)
-  -config FILE         read settings from FILE instead of .tautan.json
+  -config FILE         read settings from FILE instead of .ferret.json
 
 Web requests:
   -timeout DURATION    time limit for each request (default 15s)
@@ -78,9 +78,9 @@ Exit status:
   2  the run itself failed: a bad flag, path or settings file, or an interruption
 
 Examples:
-  tautan                            check every Markdown file in this directory and below
-  tautan -offline README.md docs    files and headings only, fast enough for a pre-commit hook
-  tautan -format json -all > links.json
+  ferret                            check every Markdown file in this directory and below
+  ferret -offline README.md docs    files and headings only, fast enough for a pre-commit hook
+  ferret -format json -all > links.json
 `
 
 // stringList collects a flag that may be given more than once.
@@ -115,7 +115,7 @@ func main() {
 
 // Main runs the command and returns its exit code; it is separate from main for tests.
 func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("tautan", flag.ContinueOnError)
+	fs := flag.NewFlagSet("ferret", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {} // -h prints the usage to stdout below; errors get a short hint
 
@@ -126,27 +126,27 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprint(stdout, usage)
 			return run.ExitOK
 		}
-		fmt.Fprintln(stderr, "Run 'tautan -h' for help.")
+		fmt.Fprintln(stderr, "Run 'ferret -h' for help.")
 		return run.ExitUsage
 	}
 	if f.version {
-		fmt.Fprintln(stdout, "tautan", version)
+		fmt.Fprintln(stdout, "ferret", version)
 		return run.ExitOK
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	if (set["concurrency"] && f.concurrency < 1) || (set["per-host"] && f.perHost < 1) {
-		fmt.Fprintln(stderr, "tautan: -concurrency and -per-host must be at least 1")
+		fmt.Fprintln(stderr, "ferret: -concurrency and -per-host must be at least 1")
 		return run.ExitUsage
 	}
 	if set["retries"] && f.retries < 0 {
-		fmt.Fprintln(stderr, "tautan: -retries must be 0 or more")
+		fmt.Fprintln(stderr, "ferret: -retries must be 0 or more")
 		return run.ExitUsage
 	}
 
 	c, err := loadConfig(f.config)
 	if err != nil {
-		fmt.Fprintln(stderr, "tautan:", err)
+		fmt.Fprintln(stderr, "ferret:", err)
 		return run.ExitUsage
 	}
 	c.Ignore = append(c.Ignore, f.ignore...)
@@ -183,7 +183,7 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		c.UserAgent = f.userAgent
 	}
 	if c.UserAgent == "" {
-		c.UserAgent = "tautan/" + version + " (link checker; +https://github.com/ryanputraa/tautan)"
+		c.UserAgent = "ferret/" + version + " (link checker; +https://github.com/ryanputraa/ferret)"
 	}
 
 	out := f.format
@@ -214,7 +214,7 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	start := time.Now()
 	code, err := run.Run(ctx, opts)
 	if err != nil {
-		fmt.Fprintln(stderr, "tautan:", err)
+		fmt.Fprintln(stderr, "ferret:", err)
 		return code
 	}
 	if out == "text" && opts.Progress != nil {
@@ -261,7 +261,7 @@ func defineFlags(fs *flag.FlagSet) *flags {
 	return f
 }
 
-// parseArgs parses flags wherever they appear among the paths, so "tautan docs -offline"
+// parseArgs parses flags wherever they appear among the paths, so "ferret docs -offline"
 // works. Everything after "--" is a path.
 func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	var paths []string
@@ -281,7 +281,7 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-// loadConfig reads the settings file named with -config, or .tautan.json if it exists.
+// loadConfig reads the settings file named with -config, or .ferret.json if it exists.
 func loadConfig(path string) (config.Config, error) {
 	if path == "" {
 		if _, err := os.Stat(config.FileName); err != nil {

@@ -1,10 +1,17 @@
 # Changelog
 
-All notable changes to tautan are listed here. The format follows
+All notable changes to Ferret are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Changed
+
+- Renamed the project from tautan to Ferret: the command is now `ferret`, the Go module is
+  `github.com/ryanputraa/ferret` (`cmd/ferret`), the action is `ryanputraa/ferret`, the settings
+  file is `.ferret.json`, the suggested cache file is `.cache/ferret.json`, and release binaries
+  are named `ferret_<os>_<arch>`.
 
 ## [0.1.0] - 2026-12-16
 
@@ -37,10 +44,10 @@ The first release.
 - Text, GitHub annotations, Markdown (for job summaries) and JSON output.
 - Exit status 0 when every link works, 1 when one is broken, 2 when the run itself fails or is
   interrupted.
-- `.tautan.json` settings, validated when read, with flags that override them.
+- `.ferret.json` settings, validated when read, with flags that override them.
 - Links to `example.com`, `localhost`, private addresses and reserved names are skipped.
 - A GitHub Action that downloads the release binary for its version, and release binaries for
   Linux, macOS and Windows on amd64 and arm64.
 
-[Unreleased]: https://github.com/ryanputraa/tautan/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/ryanputraa/tautan/releases/tag/v0.1.0
+[Unreleased]: https://github.com/ryanputraa/ferret/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ryanputraa/ferret/releases/tag/v0.1.0

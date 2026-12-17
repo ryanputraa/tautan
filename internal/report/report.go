@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/ryanputraa/tautan/internal/check"
+	"github.com/ryanputraa/ferret/internal/check"
 )
 
 // Finding is one link in one place and what checking it found.

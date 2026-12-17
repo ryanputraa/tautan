@@ -20,7 +20,7 @@ func runMain(t *testing.T, dir string, args ...string) (int, string, string) {
 }
 
 func TestVersionAndHelp(t *testing.T) {
-	if code, out, _ := runMain(t, t.TempDir(), "-version"); code != 0 || out != "tautan dev\n" {
+	if code, out, _ := runMain(t, t.TempDir(), "-version"); code != 0 || out != "ferret dev\n" {
 		t.Fatalf("version: %d %q", code, out)
 	}
 	if code, out, _ := runMain(t, t.TempDir(), "-h"); code != 0 || !strings.Contains(out, "Usage:") ||
@@ -32,14 +32,14 @@ func TestVersionAndHelp(t *testing.T) {
 		{"-concurrency", "0"}, {"-per-host", "-1"}, {"-retries", "-2"},
 	} {
 		code, _, errOut := runMain(t, t.TempDir(), args...)
-		if code != 2 || !strings.Contains(errOut, "tautan") {
+		if code != 2 || !strings.Contains(errOut, "ferret") {
 			t.Errorf("%v: exit %d, stderr %q", args, code, errOut)
 		}
 	}
 }
 
 func TestUsageListsEveryFlag(t *testing.T) {
-	fs := flag.NewFlagSet("tautan", flag.ContinueOnError)
+	fs := flag.NewFlagSet("ferret", flag.ContinueOnError)
 	defineFlags(fs)
 	fs.VisitAll(func(f *flag.Flag) {
 		if !strings.Contains(usage, "\n  -"+f.Name+" ") {
@@ -72,13 +72,13 @@ func TestOfflineRunWithConfigFile(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 
-	os.WriteFile(filepath.Join(dir, ".tautan.json"), []byte(`{"ignore": ["missing"]}`), 0o644)
+	os.WriteFile(filepath.Join(dir, ".ferret.json"), []byte(`{"ignore": ["missing"]}`), 0o644)
 	code, out, _ = runMain(t, dir, "-offline", "-format", "github")
 	if code != 0 || out != "Checked 1 link in 2 files: all good. (2 skipped)\n" {
 		t.Fatalf("with config, exit %d:\n%q", code, out)
 	}
 
-	os.WriteFile(filepath.Join(dir, ".tautan.json"), []byte(`{"ignored": []}`), 0o644)
+	os.WriteFile(filepath.Join(dir, ".ferret.json"), []byte(`{"ignored": []}`), 0o644)
 	if code, _, errOut := runMain(t, dir, "-offline"); code != 2 || !strings.Contains(errOut, "unknown field") {
 		t.Fatalf("bad config: %d %q", code, errOut)
 	}

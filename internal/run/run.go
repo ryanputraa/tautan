@@ -1,4 +1,4 @@
-// Package run ties scanning, checking and reporting together; cmd/tautan only parses flags.
+// Package run ties scanning, checking and reporting together; cmd/ferret only parses flags.
 package run
 
 import (
@@ -20,10 +20,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ryanputraa/tautan/internal/check"
-	"github.com/ryanputraa/tautan/internal/config"
-	"github.com/ryanputraa/tautan/internal/markdown"
-	"github.com/ryanputraa/tautan/internal/report"
+	"github.com/ryanputraa/ferret/internal/check"
+	"github.com/ryanputraa/ferret/internal/config"
+	"github.com/ryanputraa/ferret/internal/markdown"
+	"github.com/ryanputraa/ferret/internal/report"
 )
 
 // Exit codes.
@@ -163,7 +163,7 @@ func Run(ctx context.Context, o Options) (int, error) {
 		}
 		if remote.Cache != nil {
 			if err := remote.Cache.Save(); err != nil {
-				fmt.Fprintln(os.Stderr, "tautan: could not save the cache:", err)
+				fmt.Fprintln(os.Stderr, "ferret: could not save the cache:", err)
 			}
 		}
 	}
@@ -196,7 +196,7 @@ func Run(ctx context.Context, o Options) (int, error) {
 
 	if o.SummaryFile != "" {
 		if err := appendSummary(o.SummaryFile, findings, summary); err != nil {
-			fmt.Fprintln(os.Stderr, "tautan: could not write the job summary:", err)
+			fmt.Fprintln(os.Stderr, "ferret: could not write the job summary:", err)
 		}
 	}
 

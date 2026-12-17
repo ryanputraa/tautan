@@ -1,4 +1,4 @@
-name: tautan link check
+name: Ferret link check
 description: Find broken links in Markdown files, headings and web pages.
 author: Ryan Budianto
 branding:
@@ -8,13 +8,13 @@ branding:
 inputs:
   args:
     description: >-
-      Flags and paths passed to tautan, split on spaces, like "-offline docs".
+      Flags and paths passed to Ferret, split on spaces, like "-offline docs".
     required: false
     default: "."
   version:
     description: >-
-      Version of tautan to run, like v0.1.0, or "latest". By default it is the version the
-      action is used at: ryanputraa/tautan@v0.1.0 runs tautan v0.1.0.
+      Version of Ferret to run, like v0.1.0, or "latest". By default it is the version the
+      action is used at: ryanputraa/ferret@v0.1.0 runs ferret v0.1.0.
     required: false
     default: ""
 
@@ -23,7 +23,7 @@ runs:
   steps:
     # A tagged release has a ready-made binary for each runner. Any other ref, such as a
     # branch or a commit, is built from the action's own files with Go.
-    - name: Download tautan
+    - name: Download Ferret
       id: install
       shell: bash
       env:
@@ -39,27 +39,27 @@ runs:
         go-version: stable
         cache: false
 
-    - name: Build tautan from the action's source
+    - name: Build Ferret from the action's source
       if: steps.install.outputs.source == 'action'
       shell: bash
       env:
         GOTOOLCHAIN: auto
         VERSION: ${{ steps.install.outputs.version }}
       run: |
-        bin="$RUNNER_TEMP/tautan-source"
+        bin="$RUNNER_TEMP/ferret-source"
         cd "$GITHUB_ACTION_PATH"
-        go build -trimpath -ldflags "-s -w -X main.version=${VERSION:-dev}" -o "$bin/" ./cmd/tautan
+        go build -trimpath -ldflags "-s -w -X main.version=${VERSION:-dev}" -o "$bin/" ./cmd/ferret
         echo "$bin" >>"$GITHUB_PATH"
 
-    - name: Install tautan with go install
+    - name: Install Ferret with go install
       if: steps.install.outputs.source == 'module'
       shell: bash
       env:
         GOTOOLCHAIN: auto
         VERSION: ${{ steps.install.outputs.version }}
       run: |
-        bin="$RUNNER_TEMP/tautan-module"
-        GOBIN="$bin" go install "github.com/ryanputraa/tautan/cmd/tautan@${VERSION}"
+        bin="$RUNNER_TEMP/ferret-module"
+        GOBIN="$bin" go install "github.com/ryanputraa/ferret/cmd/ferret@${VERSION}"
         echo "$bin" >>"$GITHUB_PATH"
 
     - name: Check links
@@ -67,4 +67,4 @@ runs:
       env:
         ARGS: ${{ inputs.args }}
       # ARGS is split on spaces on purpose, so several flags can be passed in one input.
-      run: tautan $ARGS
+      run: ferret $ARGS

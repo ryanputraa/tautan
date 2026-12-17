@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ryanputraa/tautan/internal/markdown"
+	"github.com/ryanputraa/ferret/internal/markdown"
 )
 
 // Local checks links to files in the repository and to headings in them.

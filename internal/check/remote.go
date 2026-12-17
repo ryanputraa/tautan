@@ -241,7 +241,7 @@ func (r *Remote) do(ctx context.Context, method string, u *url.URL) (*http.Respo
 	}
 	ua := r.UserAgent
 	if ua == "" {
-		ua = "tautan (link checker)"
+		ua = "ferret (link checker)"
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")

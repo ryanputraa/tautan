@@ -1,14 +1,14 @@
 # Sample document
 
-This file has one of every kind of problem tautan finds. Run it with:
+This file has one of every kind of problem Ferret finds. Run it with:
 
 ```bash
-tautan -offline examples/sample.md
+ferret -offline examples/sample.md
 ```
 
 ## Working links
 
-- A file next to this one: [settings example](.tautan.json)
+- A file next to this one: [settings example](.ferret.json)
 - A heading in this file: [jump to broken links](#broken-links)
 - A heading in another file: [the README's install section](../README.md#install)
 

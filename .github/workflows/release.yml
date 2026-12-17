@@ -1,6 +1,6 @@
 name: release
 
-# Pushing a tag like v0.1.0 builds tautan for every supported platform and publishes the
+# Pushing a tag like v0.1.0 builds Ferret for every supported platform and publishes the
 # binaries, with their checksums, as a GitHub release. The action (action.yml) downloads them
 # when it is used at that tag.
 on:
@@ -32,15 +32,15 @@ jobs:
             if [ "$os" = windows ]; then ext=".exe"; fi
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
               -ldflags "-s -w -X main.version=${VERSION}" \
-              -o "dist/tautan_${os}_${arch}${ext}" ./cmd/tautan
+              -o "dist/ferret_${os}_${arch}${ext}" ./cmd/ferret
           done
-          (cd dist && sha256sum tautan_* > checksums.txt)
+          (cd dist && sha256sum ferret_* > checksums.txt)
           cat dist/checksums.txt
 
       - name: Check the build reports its version
         env:
           VERSION: ${{ github.ref_name }}
-        run: test "$(dist/tautan_linux_amd64 -version)" = "tautan ${VERSION}"
+        run: test "$(dist/ferret_linux_amd64 -version)" = "ferret ${VERSION}"
 
       - name: Publish the release
         env:

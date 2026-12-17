@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ryanputraa/tautan/internal/check"
+	"github.com/ryanputraa/ferret/internal/check"
 )
 
 var sample = []Finding{
