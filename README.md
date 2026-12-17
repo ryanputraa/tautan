@@ -107,7 +107,7 @@ ferret -format json -all > links.json      # every link and its result, for othe
   ::error file=README.md,line=4,col=17,title=Broken link::docs/API.md: wrong letter case (did you mean docs/api.md?)
   ```
 
-- `markdown`: a table, for a job summary or a pull request comment. Inside GitHub Actions the table is also added to the job summary, whatever the format.
+- `markdown`: a table, for a job summary or a pull request comment. Inside GitHub Actions the table is also added to the job summary with any other format; with `-format markdown`, redirect it there yourself (`>> "$GITHUB_STEP_SUMMARY"`), so it is not added twice.
 - `json`: a summary and the findings, each with a `fix` when Ferret has a suggestion. Add `-all` to list working and skipped links too.
 
   ```json
