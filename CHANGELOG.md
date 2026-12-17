@@ -13,6 +13,13 @@ All notable changes to Ferret are listed here. The format follows
   file is `.ferret.json`, the suggested cache file is `.cache/ferret.json`, and release binaries
   are named `ferret_<os>_<arch>`.
 
+### Fixed
+
+- Headers from `headers` are no longer sent to another host when their host redirects there.
+  Go's HTTP client only drops `Authorization` and cookies on such a redirect, so a token in a
+  header like `PRIVATE-TOKEN` followed the redirect. Host names in `headers` now match in any
+  letter case.
+
 ## [0.1.0] - 2026-12-16
 
 The first release.

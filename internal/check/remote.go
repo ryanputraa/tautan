@@ -239,13 +239,7 @@ func (r *Remote) do(ctx context.Context, method string, u *url.URL) (*http.Respo
 		release()
 		return nil, nil, err
 	}
-	ua := r.UserAgent
-	if ua == "" {
-		ua = "ferret (link checker)"
-	}
-	req.Header.Set("User-Agent", ua)
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
-	r.addHeaders(req)
+	r.setHeaders(req)
 
 	var redirects []int
 	client := &http.Client{
@@ -257,7 +251,7 @@ func (r *Remote) do(ctx context.Context, method string, u *url.URL) (*http.Respo
 			if next.Response != nil {
 				redirects = append(redirects, next.Response.StatusCode)
 			}
-			r.addHeaders(next)
+			r.setHeaders(next)
 			return nil
 		},
 	}
@@ -270,9 +264,30 @@ func (r *Remote) do(ctx context.Context, method string, u *url.URL) (*http.Respo
 	return resp, redirects, nil
 }
 
-func (r *Remote) addHeaders(req *http.Request) {
-	for k, v := range r.Headers[req.URL.Hostname()] {
-		req.Header.Set(k, v)
+// setHeaders sets the User-Agent, Accept and the headers configured for the request's host.
+// A redirect starts with a copy of the first request's headers, so the headers configured for
+// any other host are removed first: a token for one host must not follow a redirect to another.
+func (r *Remote) setHeaders(req *http.Request) {
+	host := req.URL.Hostname()
+	for h, headers := range r.Headers {
+		if !strings.EqualFold(h, host) {
+			for k := range headers {
+				req.Header.Del(k)
+			}
+		}
+	}
+	ua := r.UserAgent
+	if ua == "" {
+		ua = "ferret (link checker)"
+	}
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+	for h, headers := range r.Headers {
+		if strings.EqualFold(h, host) {
+			for k, v := range headers {
+				req.Header.Set(k, v)
+			}
+		}
 	}
 }
 

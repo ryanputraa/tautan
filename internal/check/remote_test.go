@@ -375,3 +375,46 @@ func TestCancelledRunHasNoVerdicts(t *testing.T) {
 		t.Fatalf("results = %v", got)
 	}
 }
+
+// A header set for one host must not follow a redirect to another host. net/http drops only
+// Authorization and cookies on such a redirect, and copies every other header.
+func TestHeadersStayWithTheirHost(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]string{}
+	record := func(name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			seen[name] = r.Header.Get("Private-Token") + "|" + r.Header.Get("User-Agent")
+			mu.Unlock()
+		}
+	}
+	other := httptest.NewServer(record("other"))
+	defer other.Close()
+	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	start := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/back" {
+			record("back")(w, r)
+			return
+		}
+		http.Redirect(w, r, otherURL+"/elsewhere", http.StatusFound)
+	}))
+	defer start.Close()
+
+	r := newRemote()
+	r.UserAgent = "test-agent"
+	r.Headers = map[string]map[string]string{
+		"127.0.0.1": {"Private-Token": "s3cret", "User-Agent": "special-agent"},
+	}
+	if got := r.Check(context.Background(), start.URL+"/away"); got.Status != OK {
+		t.Fatalf("got %+v", got)
+	}
+	if seen["other"] != "|test-agent" {
+		t.Fatalf("the redirected request to another host got %q, want no token and the usual User-Agent", seen["other"])
+	}
+	if got := r.Check(context.Background(), start.URL+"/back"); got.Status != OK {
+		t.Fatalf("got %+v", got)
+	}
+	if seen["back"] != "s3cret|special-agent" {
+		t.Fatalf("the host's own request got %q", seen["back"])
+	}
+}
