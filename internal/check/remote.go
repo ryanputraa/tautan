@@ -407,7 +407,7 @@ func describeError(err error) string {
 		return "host not found"
 	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "Client.Timeout"):
 		return "timed out"
-	case strings.Contains(err.Error(), "connection refused"):
+	case isRefused(err):
 		return "connection refused"
 	case strings.Contains(err.Error(), "too many redirects"):
 		return "too many redirects"
